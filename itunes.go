@@ -36,6 +36,7 @@ type curatedAlbum struct {
 	id    int64
 	title string
 	year  string
+	badge string // optional shelf tag, e.g. "Live" or "精選"
 }
 
 // artistCatalog describes one subscribed iTunes artist. Artists with a tidy
@@ -52,36 +53,56 @@ type artistCatalog struct {
 // and the 1997–1999 three-piece era) in release order. Each ID was verified to
 // return full previewable track lists from the iTunes TW storefront.
 var beyondStudioAlbums = []curatedAlbum{
-	{1443334744, "亞拉伯跳舞女郎", "1986"},
-	{1443322227, "現代舞台", "1987"},
-	{1443305875, "秘密警察", "1988"},
-	{1443301229, "Beyond IV", "1989"},
-	{1443360043, "真的見証", "1989"},
-	{1443905184, "命運派對", "1990"},
-	{1685855067, "大地", "1990"},
-	{1495765406, "猶豫", "1991"},
-	{1515211588, "光輝歲月", "1991"},
-	{1705353849, "繼續革命", "1992"},
-	{1702996600, "信念", "1992"},
-	{1722083311, "樂與怒", "1993"},
-	{1722093835, "海闊天空", "1993"},
-	{1705358425, "二樓後座", "1994"},
-	{1722095926, "Paradise", "1994"},
-	{1068728455, "Sound", "1995"},
-	{554049392, "愛與生活", "1995"},
-	{1070689266, "請將手放開", "1997"},
-	{164785800, "驚喜", "1997"},
-	{1855462168, "這裡那裡", "1998"},
-	{821468934, "不見不散", "1998"},
-	{824134510, "Good Time", "1999"},
+	{1443334744, "亞拉伯跳舞女郎", "1986", ""},
+	{1443322227, "現代舞台", "1987", ""},
+	{1443305875, "秘密警察", "1988", ""},
+	{1443301229, "Beyond IV", "1989", ""},
+	{1443360043, "真的見証", "1989", ""},
+	{1443905184, "命運派對", "1990", ""},
+	{1685855067, "大地", "1990", ""},
+	{1495765406, "猶豫", "1991", ""},
+	{1515211588, "光輝歲月", "1991", ""},
+	{1705353849, "繼續革命", "1992", ""},
+	{1702996600, "信念", "1992", ""},
+	{1722083311, "樂與怒", "1993", ""},
+	{1722093835, "海闊天空", "1993", ""},
+	{1705358425, "二樓後座", "1994", ""},
+	{1722095926, "Paradise", "1994", ""},
+	{1068728455, "Sound", "1995", ""},
+	{554049392, "愛與生活", "1995", ""},
+	{1070689266, "請將手放開", "1997", ""},
+	{164785800, "驚喜", "1997", ""},
+	{1855462168, "這裡那裡", "1998", ""},
+	{821468934, "不見不散", "1998", ""},
+	{824134510, "Good Time", "1999", ""},
 }
+
+// beyondLiveAndCompAlbums lists classic Beyond concert recordings and
+// compilations verified to return artwork and full previewable track lists on
+// the iTunes TW storefront (skipping empty 2015 re-IDs).
+var beyondLiveAndCompAlbums = []curatedAlbum{
+	{1839411337, "台北演唱會", "1986", "Live"},
+	{1839389229, "超越亞拉伯演唱會", "1987", "Live"},
+	{1894982760, "Beyond Live '88", "1988", "Live"},
+	{1839389165, "北京演唱會", "1988", "Live"},
+	{1839408780, "真的見証演唱會", "1989", "Live"},
+	{1443302817, "Beyond Live '91", "1991", "Live"},
+	{1069347685, "Beyond 的精彩 Live & Basic", "1996", "Live"},
+	{1072312206, "Good Time Live Concert", "2001", "Live"},
+	{1792344993, "超越 Beyond Live '03", "2003", "Live"},
+	{827666966, "一世 Beyond (精選)", "2000", "精選"},
+	{1073823249, "滾石香港黃金十年 · Beyond 精選", "2002", "精選"},
+	{1464503952, "Beyond 25th Anniversary", "2008", "精選"},
+}
+
+var beyondAlbums = slices.Concat(beyondStudioAlbums, beyondLiveAndCompAlbums)
 
 // artistCatalogs are fetched at startup in this order; the order also groups the
 // Albums shelf (each artist's albums stay together, chronologically).
 var artistCatalogs = []artistCatalog{
 	{artistID: jayChouArtistID, name: "周杰倫", featured: featuredJayChouAlbums},
 	// Featured: 樂與怒 (海闊天空), 命運派對 (光輝歲月), 真的見証.
-	{artistID: beyondArtistID, name: "Beyond", featured: []int64{1722083311, 1443905184, 1443360043}, curated: beyondStudioAlbums},
+	{artistID: beyondArtistID, name: "Beyond", featured: []int64{1722083311, 1443905184, 1443360043}, curated: beyondAlbums},
 }
 
 var curatedAlbumIndex = func() map[int64]curatedAlbum {
@@ -111,6 +132,7 @@ type remoteAlbum struct {
 	title        string
 	artist       string
 	catalog      string // subscribed artist catalog name (Albums shelf filter)
+	badge        string // optional shelf tag, e.g. "Live" or "精選"
 	order        int    // stable shelf order: catalog index, then release order
 	year         string
 	trackCount   int
@@ -327,6 +349,7 @@ func (c *itunesClient) fetchCatalogAlbums(ctx context.Context, cat artistCatalog
 				title:        ca.title,
 				artist:       artist,
 				year:         ca.year,
+				badge:        ca.badge,
 				trackCount:   r.TrackCount,
 				artworkURL:   upgradeArtworkURL(r.ArtworkURL100),
 			})
