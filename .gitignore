@@ -1,0 +1,4 @@
+/build/
+/.mygo/
+/artifacts/
+mygo_windows_*.syso

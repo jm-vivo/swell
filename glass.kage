@@ -1,0 +1,364 @@
+package main
+
+// Uniforms (logical DIPs or normalized coordinates):
+//   CardRect: x, y, w, h of the centered floating glass card in DIPs
+//   Radius:   card corner radius in DIPs
+//   Parallax: damped background shift in normalized screen UV (typically +-0.011)
+//   WaveGain: 0 when ReduceMotion is active, 1 otherwise
+//   Glow:     subtle 0..1 audio energy lift for the specular sheen
+//
+// Images:
+//   image0: karesansui Zen rock garden photograph
+//   image1: 16-bit packed wave heightfield (R = high byte, G = low byte, A = 1)
+var (
+	CardRect vec4
+	Radius   float
+	Parallax vec2
+	WaveGain float
+	Glow     float
+)
+
+// sdRoundBox returns signed distance to a rounded rectangle centered at origin
+// with half-extents b and corner radius r (negative inside, positive outside).
+func sdRoundBox(p vec2, b vec2, r float) float {
+	q := abs(p) - b + vec2(r, r)
+	return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0, 0.0))) - r
+}
+
+// mirrorUV mirrors coordinates cleanly into [0, 1] so strong refraction offsets
+// near the outer glass edge never smear border pixels or pull dark rocks down.
+func mirrorUV(uv vec2) vec2 {
+	m := mod(uv, 2.0)
+	return vec2(1.0, 1.0) - abs(m-vec2(1.0, 1.0))
+}
+
+// sampleGardenRaw samples image0 with cover fit, overscan, slight framing bias
+// (pulling the right basalt stone comfortably under the glass), and mirrored edges.
+func sampleGardenRaw(screenUV vec2) vec3 {
+	rs := rectSize()
+	imgSz := image0Size()
+	if imgSz.x <= 1.0 || imgSz.y <= 1.0 {
+		return vec3(0.18, 0.18, 0.19)
+	}
+	viewAspect := rs.x / max(rs.y, 1.0)
+	imgAspect := imgSz.x / imgSz.y
+
+	const overscan = 1.07
+	scale := vec2(1.0, 1.0)
+	if viewAspect > imgAspect {
+		scale.y = imgAspect / viewAspect
+	} else {
+		scale.x = viewAspect / imgAspect
+	}
+	uv := (screenUV-vec2(0.5, 0.5))*scale/overscan + vec2(0.518, 0.492) + Parallax
+	uv = mirrorUV(uv)
+	px := clamp(uv*imgSz, vec2(0.5, 0.5), imgSz-vec2(0.5, 0.5))
+	return image0Sample(px).rgb
+}
+
+// gradeGarden applies Swell's serene, moody slate-taupe exposure with a soft
+// warm oblique golden-hour lift from the upper-left corner and gentle highlight roll-off.
+func gradeGarden(raw vec3, screenUV vec2) vec3 {
+	c := pow(max(raw, vec3(0.0, 0.0, 0.0)), vec3(1.14, 1.14, 1.14)) * 0.84
+	// Restrained cool-slate neutrality so white typography & warm #fdbc75 timer pop cleanly.
+	c *= vec3(0.95, 0.97, 1.01)
+	// Soft highlight roll-off prevents glare on the sunlit shoulder of the right basalt stone.
+	luma := dot(c, vec3(0.299, 0.587, 0.114))
+	if luma > 0.54 {
+		roll := (luma - 0.54) * 0.48
+		c *= (luma - roll) / max(luma, 1e-4)
+	}
+	// Warm oblique afternoon sun entering from the upper-left.
+	dSun := screenUV - vec2(0.08, 0.05)
+	sunLift := exp(-dot(dSun, dSun) * 2.1)
+	c += vec3(0.075, 0.052, 0.018) * sunLift
+	return c
+}
+
+// decodeHeight unpacks a single 16-bit signed wave height in [-1, 1] from image1.
+func decodeHeight(ix float, iy float, sz vec2) float {
+	cx := clamp(ix, 0.0, sz.x-1.0)
+	cy := clamp(iy, 0.0, sz.y-1.0)
+	c := image1At(vec2(cx+0.5, cy+0.5))
+	return (c.r*255.0*256.0+c.g*255.0)/65535.0*2.0 - 1.0
+}
+
+// bsplineW returns the 4 uniform cubic B-spline weights for t in [0, 1] (C2-continuous).
+func bsplineW(t float) vec4 {
+	omt := 1.0 - t
+	t2 := t * t
+	t3 := t2 * t
+	return vec4(
+		(omt*omt*omt)/6.0,
+		(3.0*t3-6.0*t2+4.0)/6.0,
+		(-3.0*t3+3.0*t2+3.0*t+1.0)/6.0,
+		t3/6.0,
+	)
+}
+
+// bsplineD returns the exact analytic derivatives dw/dt of bsplineW (C1-continuous normals).
+func bsplineD(t float) vec4 {
+	omt := 1.0 - t
+	t2 := t * t
+	return vec4(
+		-0.5*omt*omt,
+		1.5*t2-2.0*t,
+		-1.5*t2+t+0.5,
+		0.5*t2,
+	)
+}
+
+// sampleWaveGrad evaluates the exact C1-continuous analytic gradient (dh/du, dh/dv)
+// of the 16-bit wave heightfield using a 4x4 uniform cubic B-spline (16 reads total,
+// eliminating all bilinear grid stair-stepping and pillowing even at high zoom).
+func sampleWaveGrad(cardUV vec2) vec2 {
+	sz := image1Size()
+	if sz.x <= 4.0 || sz.y <= 4.0 {
+		return vec2(0.0, 0.0)
+	}
+	g := clamp(cardUV, vec2(0.0, 0.0), vec2(1.0, 1.0)) * (sz - vec2(1.0, 1.0))
+	f := floor(g)
+	t := g - f
+
+	wx := bsplineW(t.x)
+	dx := bsplineD(t.x)
+	wy := bsplineW(t.y)
+	dy := bsplineD(t.y)
+
+	r00 := decodeHeight(f.x-1.0, f.y-1.0, sz)
+	r10 := decodeHeight(f.x, f.y-1.0, sz)
+	r20 := decodeHeight(f.x+1.0, f.y-1.0, sz)
+	r30 := decodeHeight(f.x+2.0, f.y-1.0, sz)
+	v0 := vec4(r00, r10, r20, r30)
+
+	r01 := decodeHeight(f.x-1.0, f.y, sz)
+	r11 := decodeHeight(f.x, f.y, sz)
+	r21 := decodeHeight(f.x+1.0, f.y, sz)
+	r31 := decodeHeight(f.x+2.0, f.y, sz)
+	v1 := vec4(r01, r11, r21, r31)
+
+	r02 := decodeHeight(f.x-1.0, f.y+1.0, sz)
+	r12 := decodeHeight(f.x, f.y+1.0, sz)
+	r22 := decodeHeight(f.x+1.0, f.y+1.0, sz)
+	r32 := decodeHeight(f.x+2.0, f.y+1.0, sz)
+	v2 := vec4(r02, r12, r22, r32)
+
+	r03 := decodeHeight(f.x-1.0, f.y+2.0, sz)
+	r13 := decodeHeight(f.x, f.y+2.0, sz)
+	r23 := decodeHeight(f.x+1.0, f.y+2.0, sz)
+	r33 := decodeHeight(f.x+2.0, f.y+2.0, sz)
+	v3 := vec4(r03, r13, r23, r33)
+
+	gx := dot(wy, vec4(dot(dx, v0), dot(dx, v1), dot(dx, v2), dot(dx, v3)))
+	gy := dot(dy, vec4(dot(wx, v0), dot(wx, v1), dot(wx, v2), dot(wx, v3)))
+	return vec2(gx, gy)
+}
+
+// sampleSoftGarden returns a 5-tap micro-softened sample when refracting across
+// the steep glass bevel so fine sand grain bends like smooth liquid instead of streaking.
+func sampleSoftGarden(uv vec2, blurDIP float, rs vec2) vec3 {
+	if blurDIP <= 0.15 {
+		return sampleGardenRaw(uv)
+	}
+	o := blurDIP / rs
+	c := sampleGardenRaw(uv) * 0.40
+	c += sampleGardenRaw(uv+vec2(o.x, o.y)) * 0.15
+	c += sampleGardenRaw(uv+vec2(-o.x, o.y)) * 0.15
+	c += sampleGardenRaw(uv+vec2(o.x, -o.y)) * 0.15
+	c += sampleGardenRaw(uv+vec2(-o.x, -o.y)) * 0.15
+	return c
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rs := max(rectSize(), vec2(1.0, 1.0))
+	screenUV := pos / rs
+
+	// L0: Full-bleed graded karesansui Zen rock garden with damped parallax.
+	bg := gradeGarden(sampleGardenRaw(screenUV), screenUV)
+
+	// Card-local geometry.
+	center := CardRect.xy + CardRect.zw*0.5
+	halfSz := max(CardRect.zw*0.5, vec2(1.0, 1.0))
+	r := min(Radius, min(halfSz.x, halfSz.y))
+	p := pos - center
+	dist := sdRoundBox(p, halfSz, r)
+
+	// L1: Lush diffused floating drop shadow sitting flush against the card's outer rim
+	// and decaying monotonically outward (no unshadowed gap). +24 DIP vertical offset.
+	shadowDist := max(sdRoundBox(p-vec2(0.0, 24.0), halfSz-vec2(2.0, 2.0), max(r-1.0, 1.0)), 0.0)
+	shadowSoft := exp(-shadowDist * 0.032)
+	shadowTight := exp(-max(sdRoundBox(p-vec2(0.0, 5.0), halfSz, r), 0.0) * 0.16)
+	shadowAmt := clamp(shadowSoft*0.46+shadowTight*0.16, 0.0, 0.58)
+	outsideCol := bg * (1.0 - shadowAmt)
+
+	aa := max(1.0/max(pixelScale(), 1.0), 0.65)
+	if dist > aa*2.0 {
+		return vec4(clamp(outsideCol, 0.0, 1.0), 1.0)
+	}
+
+	// Inside L2: Liquid thick-glass optical surface.
+	cardUV := (pos - CardRect.xy) / max(CardRect.zw, vec2(1.0, 1.0))
+
+	// 1. Static rounded-rect SDF thick bevel normal (18-24 DIP smooth inward lens band).
+	eps := 1.0
+	gx := sdRoundBox(p+vec2(eps, 0.0), halfSz, r) - sdRoundBox(p-vec2(eps, 0.0), halfSz, r)
+	gy := sdRoundBox(p+vec2(0.0, eps), halfSz, r) - sdRoundBox(p-vec2(0.0, eps), halfSz, r)
+	sdfGrad := vec2(gx, gy)
+	sdfGrad /= max(length(sdfGrad), 1e-4)
+
+	inset := max(-dist, 0.0)
+	bevelWidth := clamp(min(CardRect.z, CardRect.w)*0.034, 16.0, 24.0)
+	bevelLin := clamp(1.0-inset/bevelWidth, 0.0, 1.0)
+	bevelT := bevelLin * bevelLin * (3.0 - 2.0*bevelLin)
+	bevelSlope := pow(bevelT, 2.0) * 0.74
+	// Subtle convex optical magnification across the clear glass pane.
+	dome := (cardUV - vec2(0.5, 0.5)) * 0.055
+
+	// 2. Dynamic 2D wave normal via C1-continuous analytic cubic B-spline derivative.
+	waveGrad := vec2(0.0, 0.0)
+	if WaveGain > 0.001 {
+		// Fade wave slope very gently right on the outer 3 DIP lip so the rim stays crisp.
+		lipFade := smoothstep(0.0, 4.0, inset)
+		waveGrad = sampleWaveGrad(cardUV) * 10.5 * WaveGain * lipFade
+	}
+
+	// Smoothly compress extreme wave slopes into realistic 0..38 deg thick liquid-glass swells
+	// (prevents 80-deg knife-edge slopes that squeeze specular highlights into 1-2px wire needles).
+	waveLen := length(waveGrad)
+	waveGrad /= 1.0 + waveLen*0.55
+	waveLen = length(waveGrad)
+	normal := normalize(vec3(sdfGrad.x*bevelSlope+dome.x+waveGrad.x, sdfGrad.y*bevelSlope+dome.y+waveGrad.y, 1.0))
+
+	// 3. Clamped thick-glass refraction with ultra-restrained RGB dispersion (1-2 DIP, no rainbow stripes).
+	baseShift := vec2(-0.008, -0.004) // gentle thick-slab parallax displacement (matches Ref 1 stone shift)
+	refrDIP := -normal.xy * 48.0
+	refrLen := length(refrDIP)
+	const maxRefrDIP = 38.0
+	if refrLen > maxRefrDIP {
+		refrDIP *= maxRefrDIP / refrLen
+	}
+	refrUV := screenUV + refrDIP/rs + baseShift
+
+	// Restrained dispersion: stronger on wave swells, heavily damped on the static bevel so it stays zen.
+	slopeMag := clamp(length(normal.xy), 0.0, 1.0)
+	dispAmt := (0.35 + 1.05*slopeMag) * mix(1.0, 0.30, bevelT)
+	dispUV := normal.xy * dispAmt / rs
+
+	// Subtle micro-softening along the steep bevel hides 1D grain streaking like thick polished glass.
+	bevelBlur := bevelT * 2.1
+	colR := sampleSoftGarden(refrUV+dispUV, bevelBlur, rs).r
+	colG := sampleSoftGarden(refrUV, bevelBlur, rs).g
+	colB := sampleSoftGarden(refrUV-dispUV, bevelBlur, rs).b
+	refracted := gradeGarden(vec3(colR, colG, colB), screenUV)
+
+	// Gentle clear-glass Fresnel clarity lift (slightly brighter than exterior sand like Ref 1).
+	refracted = refracted*1.06 + vec3(0.022, 0.024, 0.028)
+	// Delicate internal refraction shading on wave slopes gives deep sculptural 3D water thickness.
+	slopeShade := 1.0 + clamp(-waveGrad.x*0.22-waveGrad.y*0.26, -0.24, 0.20)
+	refracted *= slopeShade
+	// Subtle internal darkening at the very edge lip for slab depth.
+	refracted *= 1.0 - smoothstep(0.65, 1.0, bevelT)*0.16
+
+	// Invisible, velvety reading scrim behind the right-column typography & queue
+	// so white text and durations (including 3:18 over the stone shoulder) stay effortlessly crisp.
+	readX := smoothstep(0.36, 0.50, cardUV.x) * smoothstep(1.02, 0.88, cardUV.x)
+	readY := smoothstep(-0.02, 0.10, cardUV.y) * smoothstep(0.76, 0.44, cardUV.y)
+	refracted *= 1.0 - readX*readY*0.24
+
+	// 4. Dual-material horizontal soft feather BEFORE unified specular highlights!
+	// 0..33.5% solid deep obsidian #070707, 33.5..44.5% smoothstep feather, 44.5..100% clear thick glass.
+	obsidianMask := smoothstep(0.445, 0.335, cardUV.x)
+	obsidian := vec3(0.027, 0.027, 0.029) // #070707
+	glassCol := mix(refracted, obsidian, obsidianMask)
+
+	// 5. Unified, continuously shaded glossy specular & Fresnel reflection across the ENTIRE card
+	// (including wet obsidian!). Anchored in deep #070707 black with NO stepped two-tier plateaus,
+	// NO waveLen==0 cusp seams, NO closed contour slits, and NO hard clipping: only smooth,
+	// varied-width glossy specular ribbons rise organically along tilted wave crests (~200-220/255).
+	viewDir := vec3(0.0, 0.0, 1.0)
+	ndotv := clamp(dot(normal, viewDir), 0.0, 1.0)
+	refl := reflect(-viewDir, normal)
+
+	// Continuous Fresnel grazing lift (0 on flat glass, rising smoothly on steep curved slopes).
+	fresnel := pow(1.0-ndotv, 3.6)
+	// Gentle directional bias on the reflected hemisphere (never clamped into flat matte plateaus).
+	skyBias := 0.35 + 0.65*clamp(-refl.y*0.65-refl.x*0.35+0.45, 0.0, 1.0)
+
+	// Three smooth Blinn-Phong specular lobes (varied-width organic glossy ribbons, not 1px wire spikes).
+	lightKey := normalize(vec3(-0.46, -0.58, 0.67))
+	halfKey := normalize(lightKey + viewDir)
+	ndhKey := max(dot(normal, halfKey), 0.0)
+	glintKey := pow(ndhKey, 200.0)
+	sheenKey := pow(ndhKey, 34.0)
+
+	lightSky := normalize(vec3(0.58, -0.44, 0.68))
+	halfSky := normalize(lightSky + viewDir)
+	ndhSky := max(dot(normal, halfSky), 0.0)
+	glintSky := pow(ndhSky, 175.0)
+	sheenSky := pow(ndhSky, 28.0)
+
+	lightBounce := normalize(vec3(-0.22, 0.72, 0.66))
+	halfBounce := normalize(lightBounce + viewDir)
+	ndhBounce := max(dot(normal, halfBounce), 0.0)
+	glintBounce := pow(ndhBounce, 165.0)
+
+	// Smooth bevel taper (no sharp cusp at waveLen==0; note flat resting normal gives waveLen==0
+	// and ndhKey≈0.91 -> pow(0.91, 200)≈0, so zero-slope glass stays naturally pure #070707!).
+	waveActivity := clamp(waveLen*waveLen*6.0, 0.0, 1.0)
+	bevelMask := bevelT * bevelT * 0.22
+	surfaceMask := clamp(waveActivity+bevelMask, 0.0, 1.0)
+
+	// Gentle contrast protection strictly behind the right text block & left volume controls
+	// so glossy waves visibly glide underneath UI without erasing small white/gray glyphs.
+	rightQuiet := 1.0 - readX*readY*(1.0-obsidianMask)*0.52
+	volX := smoothstep(0.02, 0.10, cardUV.x) * smoothstep(0.37, 0.26, cardUV.x)
+	volY := smoothstep(0.41, 0.47, cardUV.y) * smoothstep(0.56, 0.50, cardUV.y)
+	leftQuiet := 1.0 - volX*volY*obsidianMask*0.66
+	uiQuiet := rightQuiet * leftQuiet
+
+	keyTint := vec3(1.0, 0.98, 0.94)
+	skyTint := vec3(0.90, 0.94, 0.98)
+
+	// Smooth, continuous dark-lacquer shoulder & Fresnel contour (zero flat two-tier bands).
+	sheen := (keyTint*sheenKey*0.08 + skyTint*sheenSky*0.065) * surfaceMask * mix(0.35, 0.72, obsidianMask)
+	lacquer := vec3(0.72, 0.76, 0.80) * fresnel * skyBias * mix(0.08, 0.22, obsidianMask) * waveActivity
+
+	// Gleaming specular crests with smooth asymptotic roll-off (obsidian peaks cleanly at ~200-220/255
+	// with zero hard flat-clipping; clear right pane stays translucent with zero >250 opaque glare).
+	glints := keyTint*(glintKey*2.4) + skyTint*(glintSky*1.9) + vec3(0.86, 0.89, 0.93)*(glintBounce*1.7)
+	obsGain := mix(0.24, 1.0, obsidianMask)
+	rawSpec := glints * surfaceMask * obsGain * (1.0 + Glow*0.08)
+	specCap := mix(0.34, 0.82, obsidianMask)
+	specKnee := mix(0.52, 0.62, obsidianMask)
+	smoothSpec := rawSpec * specCap / (rawSpec + vec3(specKnee, specKnee, specKnee))
+
+	glassCol += (smoothSpec + sheen + lacquer) * uiQuiet
+
+	// Gentle shoulder compression on the clear pane keeps translucent crests luminous (up to ~236/255)
+	// while preventing opaque clipped-white patches (>250/255).
+	if obsidianMask < 0.95 {
+		gl := dot(glassCol, vec3(0.299, 0.587, 0.114))
+		if gl > 0.78 {
+			comp := 0.78 + (gl-0.78)*0.18/(0.18+(gl-0.78))
+			glassCol *= mix(1.0, comp/max(gl, 1e-4), 1.0-obsidianMask)
+		}
+	}
+
+	// 6. Razor-crisp directional 1.2-1.6 DIP outer SDF rim stroke.
+	// Measured Swell falloff: top-right (~1.0) > bottom-right (~0.79) > top-left (~0.69) > sides (~0.50) > bottom-left (~0.32).
+	rimBand := smoothstep(1.9, 0.45, inset) * smoothstep(-aa, aa*0.35, -dist)
+	dir := sdfGrad
+	dirTR := max(dot(dir, normalize(vec2(0.72, -0.70))), 0.0)
+	dirBR := max(dot(dir, normalize(vec2(0.72, 0.70))), 0.0)
+	dirTL := max(dot(dir, normalize(vec2(-0.72, -0.70))), 0.0)
+	dirBL := max(dot(dir, normalize(vec2(-0.72, 0.70))), 0.0)
+	rimWeight := 0.40 + 0.58*pow(dirTR, 1.25) + 0.36*pow(dirBR, 1.35) + 0.28*pow(dirTL, 1.45) - 0.16*pow(dirBL, 1.4)
+	rimWeight = clamp(rimWeight, 0.28, 1.0)
+	rimTint := mix(vec3(0.92, 0.94, 0.97), vec3(1.0, 0.97, 0.92), dirTL*0.65)
+	glassCol = mix(glassCol, rimTint, rimBand*rimWeight*0.88)
+
+	// Anti-aliased composite over shadowed Zen garden background.
+	cov := 1.0 - smoothstep(-aa, aa, dist)
+	out := mix(outsideCol, glassCol, cov)
+	return vec4(clamp(out, 0.0, 1.0), 1.0)
+}

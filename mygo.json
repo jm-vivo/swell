@@ -1,0 +1,16 @@
+{
+  "name": "Swell",
+  "slug": "swell",
+  "identifier": "com.zbin.swell",
+  "version": "0.1.0",
+  "out": "build",
+  "icon": "resources/icon.png",
+  "fileAssociations": [
+    {
+      "ext": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "aiff"],
+      "name": "Audio Track",
+      "mimeType": "audio/*",
+      "role": "Viewer"
+    }
+  ]
+}
