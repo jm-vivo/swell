@@ -29,6 +29,7 @@ type albumSummary struct {
 	builtin      bool
 	remote       bool
 	catalog      string // iTunes artist catalog name ("" for local / built-in)
+	badge        string // optional shelf tag, e.g. "Live" or "精選"
 	order        int
 	collectionID int64
 	trackCount   int
@@ -385,6 +386,7 @@ func buildAlbumSummaries(list []track, remotes []remoteAlbum) []albumSummary {
 			out[idx].remote = true
 			out[idx].collectionID = ra.collectionID
 			out[idx].catalog = ra.catalog
+			out[idx].badge = ra.badge
 			out[idx].order = ra.order
 			if ra.title != "" {
 				out[idx].title = ra.title
@@ -399,6 +401,7 @@ func buildAlbumSummaries(list []track, remotes []remoteAlbum) []albumSummary {
 			year:         ra.year,
 			remote:       true,
 			catalog:      ra.catalog,
+			badge:        ra.badge,
 			order:        ra.order,
 			collectionID: ra.collectionID,
 			trackCount:   ra.trackCount,

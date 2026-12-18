@@ -774,6 +774,9 @@ func (a *playerApp) buildAlbumsSection() {
 					if album.year != "" {
 						meta += " · " + album.year
 					}
+					if album.badge != "" {
+						meta += " · " + album.badge
+					}
 					trUnit := "tracks"
 					if album.trackCount == 1 {
 						trUnit = "track"

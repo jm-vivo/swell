@@ -427,12 +427,19 @@ func TestITunesCatalogAndLazyAlbumLoad(t *testing.T) {
 				{"wrapperType":"collection","collectionId":999999999,"artistName":"周杰倫","collectionName":"2004 無與倫比演唱會 (Live)","trackCount":25,"releaseDate":"2004-12-01T07:00:00Z"}
 			]}`, srv.URL, srv.URL)
 		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "" && strings.Contains(r.URL.Query().Get("id"), "1722083311"):
-			// Curated Beyond collection lookup (iTunes dates the 命運派對 reissue 2010).
+			// Curated Beyond collection lookup (iTunes dates the 命運派對 reissue 2010 and Live '91 2010).
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":2,"results":[
+			_, _ = fmt.Fprintf(w, `{"resultCount":4,"results":[
 				{"wrapperType":"collection","collectionId":1443905184,"artistName":"Beyond","collectionName":"命運派對","trackCount":10,"releaseDate":"2010-01-01T08:00:00Z","artworkUrl100":"%s/art/fantasy.jpg"},
-				{"wrapperType":"collection","collectionId":1722083311,"artistName":"Beyond","collectionName":"樂與怒","trackCount":12,"releaseDate":"1993-10-30T07:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"}
-			]}`, srv.URL, srv.URL)
+				{"wrapperType":"collection","collectionId":1722083311,"artistName":"Beyond","collectionName":"樂與怒","trackCount":12,"releaseDate":"1993-10-30T07:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"},
+				{"wrapperType":"collection","collectionId":1443302817,"artistName":"Beyond","collectionName":"K2HD Beyond Live '91","trackCount":28,"releaseDate":"2010-01-01T08:00:00Z","artworkUrl100":"%s/art/fantasy.jpg"},
+				{"wrapperType":"collection","collectionId":827666966,"artistName":"Beyond","collectionName":"一世Beyond (最完整精選新紀錄1993-1999)","trackCount":17,"releaseDate":"2000-02-02T08:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"}
+			]}`, srv.URL, srv.URL, srv.URL, srv.URL)
+		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song" && r.URL.Query().Get("id") == "1443302817":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"resultCount":1,"results":[
+				{"wrapperType":"track","kind":"song","collectionId":1443302817,"trackId":501,"artistId":79668659,"artistName":"Beyond","collectionName":"K2HD Beyond Live '91","trackName":"俾面派對 (Live)","trackNumber":1,"discNumber":1,"releaseDate":"2010-01-01T08:00:00Z","previewUrl":"%s/preview/101.m4a"}
+			]}`, srv.URL)
 		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song" && strings.Contains(r.URL.Query().Get("id"), "1722083311"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"resultCount":2,"results":[
@@ -473,19 +480,22 @@ func TestITunesCatalogAndLazyAlbumLoad(t *testing.T) {
 	a.fetchITunesCatalogs()
 	tt.Frame()
 
-	// Live concert album filtered out; 2 Jay studio albums + 2 curated Beyond albums
-	// + 1 built-in Garden Hours = 5 albums.
+	// Unfiltered live concert album filtered out for Jay; 2 Jay studio albums +
+	// 4 curated Beyond entries (2 studio + 1 Live + 1 compilation) + 1 built-in Garden Hours = 7 albums.
 	albs := a.albums(false)
-	if len(albs) != 5 {
-		t.Fatalf("expected 5 albums (2 Jay + 2 Beyond + Garden Hours), got %d: %+v", len(albs), albs)
+	if len(albs) != 7 {
+		t.Fatalf("expected 7 albums (2 Jay + 4 Beyond + Garden Hours), got %d: %+v", len(albs), albs)
 	}
-	// Shelf groups by artist catalog in curated release order.
-	gotOrder := []string{albs[0].title, albs[1].title, albs[2].title, albs[3].title}
-	if !slices.Equal(gotOrder, []string{"范特西", "七里香", "命運派對", "樂與怒"}) {
+	// Shelf groups by artist catalog: studio albums first, then Live concerts, then compilations.
+	gotOrder := []string{albs[0].title, albs[1].title, albs[2].title, albs[3].title, albs[4].title, albs[5].title}
+	if !slices.Equal(gotOrder, []string{"范特西", "七里香", "命運派對", "樂與怒", "Beyond Live '91", "一世 Beyond (精選)"}) {
 		t.Fatalf("unexpected shelf order: %v", gotOrder)
 	}
-	if albs[2].year != "1990" || albs[2].catalog != "Beyond" {
-		t.Fatalf("expected curated 1990 Beyond release year, got %+v", albs[2])
+	if albs[2].year != "1990" || albs[2].catalog != "Beyond" || albs[2].badge != "" {
+		t.Fatalf("expected curated 1990 Beyond studio album, got %+v", albs[2])
+	}
+	if albs[4].year != "1991" || albs[4].badge != "Live" || albs[5].badge != "精選" {
+		t.Fatalf("expected Live/精選 badges on Beyond live and compilation entries, got live=%+v comp=%+v", albs[4], albs[5])
 	}
 	if cur := a.currentTrack(false); cur.album != "范特西" || cur.title != "愛在西元前" || cur.cover == nil {
 		t.Fatalf("expected default 范特西 / 愛在西元前 with cover, got %+v", cur)
@@ -506,17 +516,27 @@ func TestITunesCatalogAndLazyAlbumLoad(t *testing.T) {
 	if err := tt.Click("Toggle albums"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("Filter Beyond · 2"); err != nil {
+	if err := tt.Click("Filter Beyond · 4"); err != nil {
 		t.Fatal(err)
 	}
-	if got := filterAlbums(a.albums(false), a.albumFilter.Peek()); len(got) != 2 {
-		t.Fatalf("expected 2 Beyond albums after filtering, got %d", len(got))
+	if got := filterAlbums(a.albums(false), a.albumFilter.Peek()); len(got) != 4 {
+		t.Fatalf("expected 4 Beyond albums after filtering, got %d", len(got))
 	}
 	if err := tt.Click("Album 命運派對"); err != nil {
 		t.Fatal(err)
 	}
 	if cur := a.currentTrack(false); cur.album != "命運派對" || cur.title != "光輝歲月" || cur.artist != "Beyond" || cur.year != "1990" || !a.playing.Peek() {
 		t.Fatalf("expected Beyond 命運派對 / 光輝歲月 (1990) playing, got %+v", cur)
+	}
+	// Lazy-load Beyond Live '91 and confirm cleaned title + original 1991 year.
+	if err := tt.Click("Toggle albums"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Album Beyond Live '91"); err != nil {
+		t.Fatal(err)
+	}
+	if cur := a.currentTrack(false); cur.album != "Beyond Live '91" || cur.title != "俾面派對 (Live)" || cur.year != "1991" || !a.playing.Peek() {
+		t.Fatalf("expected Beyond Live '91 / 俾面派對 (Live) (1991) playing, got %+v", cur)
 	}
 	// Featured 樂與怒 was preloaded and sorted by track number.
 	if idxs := a.albumTrackIndices(makeRemoteAlbumKey(1722083311), false); len(idxs) != 2 || a.tracks[idxs[0]].title != "我是憤怒" {
