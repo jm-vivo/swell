@@ -214,8 +214,18 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 INFO_PLIST="${APP_PATH}/Contents/Info.plist"
-if ! plutil -p "$INFO_PLIST" | grep -Fq '"swell"'; then
-  echo "ERROR: Built Info.plist is missing required swell:// URL scheme (CFBundleURLTypes)!" >&2
+if ! python3 -c '
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    pl = plistlib.load(f)
+types = pl.get("CFBundleURLTypes")
+ok = isinstance(types, list) and any(
+    isinstance(t, dict) and "swell" in (t.get("CFBundleURLSchemes") or [])
+    for t in types
+)
+sys.exit(0 if ok else 1)
+' "$INFO_PLIST"; then
+  echo "ERROR: Built Info.plist CFBundleURLTypes is missing required \"swell\" URL scheme!" >&2
   exit 1
 fi
 echo "Built app bundle: ${APP_PATH} (CFBundleURLTypes swell:// verified)"

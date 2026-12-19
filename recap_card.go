@@ -105,15 +105,16 @@ func renderCalmRecapCardPNG(dst string, data calmCardData) error {
 	}
 	wf.Upload()
 
-	vals := glassShader.NewValues()
-	uCardRect := glassShader.Uniform("CardRect")
-	uRadius := glassShader.Uniform("Radius")
-	uParallax := glassShader.Uniform("Parallax")
-	uWaveGain := glassShader.Uniform("WaveGain")
-	uGlow := glassShader.Uniform("Glow")
-	uThemeTint := glassShader.Uniform("ThemeTint")
-	uObsidianCol := glassShader.Uniform("ObsidianCol")
-	uRimTint := glassShader.Uniform("RimTint")
+	gs := getGlassShader()
+	vals := gs.NewValues()
+	uCardRect := gs.Uniform("CardRect")
+	uRadius := gs.Uniform("Radius")
+	uParallax := gs.Uniform("Parallax")
+	uWaveGain := gs.Uniform("WaveGain")
+	uGlow := gs.Uniform("Glow")
+	uThemeTint := gs.Uniform("ThemeTint")
+	uObsidianCol := gs.Uniform("ObsidianCol")
+	uRimTint := gs.Uniform("RimTint")
 
 	const (
 		cardW = 1080
@@ -155,7 +156,7 @@ func renderCalmRecapCardPNG(dst string, data calmCardData) error {
 					Vec4(uThemeTint, data.theme.tintRGB[0], data.theme.tintRGB[1], data.theme.tintRGB[2], data.theme.sunLift).
 					Vec4(uObsidianCol, data.theme.obsidianRGB[0], data.theme.obsidianRGB[1], data.theme.obsidianRGB[2], 0.72).
 					Vec4(uRimTint, data.theme.rimRGB[0], data.theme.rimRGB[1], data.theme.rimRGB[2], 1.0)
-				glassShader.Draw(p, r, shader.Options{
+				gs.Draw(p, r, shader.Options{
 					Values: vals,
 					Images: [4]*ui.Bitmap{garden, wf.bmp},
 				})

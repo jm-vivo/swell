@@ -173,49 +173,131 @@ func parsePresetJSON(raw []byte, fallbackName string) (soundscapePreset, error) 
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return soundscapePreset{}, errors.New("preset must be a JSON object")
 	}
-	var p soundscapePreset
-	if err := json.Unmarshal(trimmed, &p); err != nil {
+	var rawObj struct {
+		Version  *int     `json:"version"`
+		Name     *string  `json:"name"`
+		SceneID  *string  `json:"sceneId"`
+		Density  *float64 `json:"density"`
+		Warmth   *float64 `json:"warmth"`
+		Pulse    *float64 `json:"pulse"`
+		BedKind  *string  `json:"bedKind"`
+		BedLevel *float64 `json:"bedLevel"`
+		BedTone  *float64 `json:"bedTone"`
+		Bed2Kind *string  `json:"bed2Kind"`
+		Bed2Lvl  *float64 `json:"bed2Level"`
+		Theme    *string  `json:"theme"`
+	}
+	if err := json.Unmarshal(trimmed, &rawObj); err != nil {
 		return soundscapePreset{}, err
 	}
-	if p.Version != 1 {
-		return soundscapePreset{}, fmt.Errorf("unsupported preset version %d (expected 1)", p.Version)
+	if rawObj.Version == nil || *rawObj.Version != 1 {
+		v := 0
+		if rawObj.Version != nil {
+			v = *rawObj.Version
+		}
+		return soundscapePreset{}, fmt.Errorf("unsupported or missing preset version %d (expected 1)", v)
 	}
-	idx := sceneIndexByID(p.SceneID)
+	if rawObj.SceneID == nil {
+		return soundscapePreset{}, errors.New("missing required sceneId")
+	}
+	idx := sceneIndexByID(*rawObj.SceneID)
 	if idx < 0 || idx >= 4 {
-		return soundscapePreset{}, fmt.Errorf("invalid or missing sceneId %q", p.SceneID)
+		return soundscapePreset{}, fmt.Errorf("invalid sceneId %q", *rawObj.SceneID)
 	}
-	if p.BedKind != "" {
-		if _, ok := parseBedKind(string(p.BedKind)); !ok {
-			return soundscapePreset{}, fmt.Errorf("invalid bedKind %q", p.BedKind)
+	checkUnit := func(name string, ptr *float64, required bool, fallback float64) (float64, error) {
+		if ptr == nil {
+			if required {
+				return 0, fmt.Errorf("missing required numeric field %q", name)
+			}
+			return fallback, nil
 		}
-	} else {
-		p.BedKind = bedOff
-	}
-	if p.Bed2Kind != "" {
-		if _, ok := parseBedKind(string(p.Bed2Kind)); !ok {
-			return soundscapePreset{}, fmt.Errorf("invalid bed2Kind %q", p.Bed2Kind)
+		v := *ptr
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("field %q must be finite", name)
 		}
-	} else {
-		p.Bed2Kind = bedOff
-	}
-	if p.Theme != "" && themeByID(p.Theme).id != p.Theme {
-		return soundscapePreset{}, fmt.Errorf("invalid theme %q", p.Theme)
-	}
-	for _, f := range []float64{p.Density, p.Warmth, p.Pulse, p.BedLevel, p.BedTone, p.Bed2Lvl} {
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return soundscapePreset{}, errors.New("preset contains non-finite numeric parameter")
+		if v < 0 || v > 1 {
+			return 0, fmt.Errorf("field %q out of [0, 1] range: %v", name, v)
 		}
+		return v, nil
 	}
-	if strings.TrimSpace(p.Name) == "" {
-		p.Name = fallbackName
+
+	density, err := checkUnit("density", rawObj.Density, true, 0)
+	if err != nil {
+		return soundscapePreset{}, err
 	}
-	p.Density = clampF64(p.Density, 0, 1)
-	p.Warmth = clampF64(p.Warmth, 0, 1)
-	p.Pulse = clampF64(p.Pulse, 0, 1)
-	p.BedLevel = clampF64(p.BedLevel, 0, 1)
-	p.BedTone = clampF64(p.BedTone, 0, 1)
-	p.Bed2Lvl = clampF64(p.Bed2Lvl, 0, 1)
-	return p, nil
+	warmth, err := checkUnit("warmth", rawObj.Warmth, true, 0)
+	if err != nil {
+		return soundscapePreset{}, err
+	}
+	pulse, err := checkUnit("pulse", rawObj.Pulse, true, 0)
+	if err != nil {
+		return soundscapePreset{}, err
+	}
+
+	bed1 := bedOff
+	if rawObj.BedKind != nil && strings.TrimSpace(*rawObj.BedKind) != "" {
+		k, ok := parseBedKind(*rawObj.BedKind)
+		if !ok {
+			return soundscapePreset{}, fmt.Errorf("invalid bedKind %q", *rawObj.BedKind)
+		}
+		bed1 = k
+	}
+	bedLevel, err := checkUnit("bedLevel", rawObj.BedLevel, bed1 != bedOff, 0)
+	if err != nil {
+		return soundscapePreset{}, err
+	}
+	bedTone, err := checkUnit("bedTone", rawObj.BedTone, bed1 != bedOff, 0.5)
+	if err != nil {
+		return soundscapePreset{}, err
+	}
+	if bed1 == bedOff {
+		bedLevel = 0
+	}
+
+	bed2 := bedOff
+	if rawObj.Bed2Kind != nil && strings.TrimSpace(*rawObj.Bed2Kind) != "" {
+		k, ok := parseBedKind(*rawObj.Bed2Kind)
+		if !ok {
+			return soundscapePreset{}, fmt.Errorf("invalid bed2Kind %q", *rawObj.Bed2Kind)
+		}
+		bed2 = k
+	}
+	bed2Lvl, err := checkUnit("bed2Level", rawObj.Bed2Lvl, bed2 != bedOff, 0)
+	if err != nil {
+		return soundscapePreset{}, err
+	}
+	if bed2 == bedOff {
+		bed2Lvl = 0
+	}
+
+	var theme themeID
+	if rawObj.Theme != nil && strings.TrimSpace(*rawObj.Theme) != "" {
+		normTheme := themeID(strings.ToLower(strings.TrimSpace(*rawObj.Theme)))
+		if themeByID(normTheme).id != normTheme {
+			return soundscapePreset{}, fmt.Errorf("invalid theme %q", *rawObj.Theme)
+		}
+		theme = normTheme
+	}
+
+	name := fallbackName
+	if rawObj.Name != nil && strings.TrimSpace(*rawObj.Name) != "" {
+		name = strings.TrimSpace(*rawObj.Name)
+	}
+
+	return soundscapePreset{
+		Version:  1,
+		Name:     name,
+		SceneID:  soundscapes[idx].id,
+		Density:  density,
+		Warmth:   warmth,
+		Pulse:    pulse,
+		BedKind:  bed1,
+		BedLevel: bedLevel,
+		BedTone:  bedTone,
+		Bed2Kind: bed2,
+		Bed2Lvl:  bed2Lvl,
+		Theme:    theme,
+	}, nil
 }
 
 type licenseTier string
@@ -449,6 +531,30 @@ func (st *storedAppState) sanitizeForFreeTier() {
 	st.Bed2Level = 0
 	if themeByID(st.Theme).pro {
 		st.Theme = themeKaresansui
+	}
+	if len(st.AlbumBedMix) > 0 {
+		clean := make(map[string]albumBedPref, len(st.AlbumBedMix))
+		for k, pref := range st.AlbumBedMix {
+			clean[k] = sanitizeAlbumBedForFree(pref)
+		}
+		st.AlbumBedMix = clean
+	}
+}
+
+func sanitizeAlbumBedForFree(pref albumBedPref) albumBedPref {
+	bed1 := pref.Bed
+	if bed1 == "" {
+		bed1 = bedOff
+	}
+	if bedIsPro(bed1) {
+		bed1 = bedRain
+	}
+	return albumBedPref{
+		Bed:    bed1,
+		Level:  clampF64(pref.Level, 0, 1),
+		Tone:   clampF64(pref.Tone, 0, 1),
+		Bed2:   bedOff,
+		Level2: 0,
 	}
 }
 

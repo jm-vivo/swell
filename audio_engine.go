@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1955,6 +1956,7 @@ type resampledTrack struct {
 	baseFrame int64
 	srcEOF    bool
 	eof       bool
+	readErr   error
 	fadeIn    float64
 
 	// Anti-aliasing 2nd-order Butterworth low-pass (active when srcRate > synthRate).
@@ -2038,7 +2040,7 @@ func (rt *resampledTrack) close() {
 	}
 }
 
-func (rt *resampledTrack) seek(d time.Duration) {
+func (rt *resampledTrack) seek(d time.Duration) error {
 	target := int64(d.Seconds() * float64(rt.srcRate))
 	if target < 0 {
 		target = 0
@@ -2046,14 +2048,18 @@ func (rt *resampledTrack) seek(d time.Duration) {
 	if ln := rt.src.Len(); ln > 0 && target > ln {
 		target = ln
 	}
-	_ = rt.src.SetPosition(target)
+	if err := rt.src.SetPosition(target); err != nil {
+		return err
+	}
 	rt.ringLen = 0
 	rt.srcPos = 0
 	rt.baseFrame = target
 	rt.srcEOF = false
 	rt.eof = false
+	rt.readErr = nil
 	rt.fadeIn = 0
 	rt.resetAA()
+	return nil
 }
 
 func (rt *resampledTrack) position() time.Duration {
@@ -2101,21 +2107,29 @@ func (rt *resampledTrack) fillSrc() bool {
 	}
 	rt.ringLen = keep + frames
 	if err != nil {
-		if err == io.EOF || frames == 0 {
+		if errors.Is(err, io.EOF) {
 			rt.srcEOF = true
+		} else {
+			// Mid-playback decode/I/O failure: surface error distinctly instead of
+			// faking normal EOF so playback pauses instead of retrying in a loop.
+			rt.readErr = err
+			rt.srcEOF = true
+			if frames == 0 {
+				rt.eof = true
+			}
 		}
 	}
 	return frames > 0
 }
 
-func (rt *resampledTrack) readFrame() (float64, float64, bool) {
+func (rt *resampledTrack) readFrame() (float64, float64, bool, error) {
 	if rt.eof {
-		return 0, 0, false
+		return 0, 0, false, rt.readErr
 	}
 	if rt.ringLen == 0 {
 		if !rt.fillSrc() {
 			rt.eof = true
-			return 0, 0, false
+			return 0, 0, false, rt.readErr
 		}
 	}
 	for int(rt.srcPos)+1 >= rt.ringLen && !rt.srcEOF {
@@ -2130,7 +2144,7 @@ func (rt *resampledTrack) readFrame() (float64, float64, bool) {
 	}
 	if idx >= rt.ringLen {
 		rt.eof = true
-		return 0, 0, false
+		return 0, 0, false, rt.readErr
 	}
 
 	var l0, r0 float64
@@ -2151,7 +2165,7 @@ func (rt *resampledTrack) readFrame() (float64, float64, bool) {
 	if rt.fadeIn < 1.0 {
 		rt.fadeIn = min(1.0, rt.fadeIn+1.0/1600.0) // ~33ms click-free fade in
 	}
-	return l0 * rt.gain * rt.fadeIn, r0 * rt.gain * rt.fadeIn, true
+	return l0 * rt.gain * rt.fadeIn, r0 * rt.gain * rt.fadeIn, true, nil
 }
 
 // mixerBusDecoder is Swell Audio Engine v2's unified three-track stereo 48 kHz
@@ -2163,11 +2177,16 @@ type mixerBusDecoder struct {
 	mu           sync.Mutex
 	mode         coreMode
 	local        *resampledTrack
-	onLocalEnd   func(epoch uint64)
+	onLocalEnd   func(epoch uint64, readErr error)
 	soundGain    float64
 	localGain    float64
 	localEndedCB bool
 	localEpoch   uint64
+}
+
+//go:noinline
+func dispatchLocalEnd(cb func(uint64, error), epoch uint64, readErr error) {
+	go cb(epoch, readErr)
 }
 
 func newMixerBusDecoder(sc *endlessSoundscape, bed *ambientBedSynth, mode coreMode) *mixerBusDecoder {
@@ -2195,7 +2214,7 @@ func (m *mixerBusDecoder) SetMode(mode coreMode) {
 	m.mu.Unlock()
 }
 
-func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func(epoch uint64)) uint64 {
+func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func(epoch uint64, readErr error)) uint64 {
 	m.mu.Lock()
 	old := m.local
 	m.localEpoch++
@@ -2210,23 +2229,27 @@ func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func(epoch uin
 	return epoch
 }
 
-func (m *mixerBusDecoder) SeekLocal(d time.Duration) {
-	m.mu.Lock()
-	if m.local != nil {
-		m.localEpoch++
-		m.local.seek(d)
-		m.localEndedCB = false
-	}
-	m.mu.Unlock()
-}
-
-func (m *mixerBusDecoder) LocalEOFState() (epoch uint64, atEOF bool) {
+func (m *mixerBusDecoder) SeekLocal(d time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.local == nil {
-		return m.localEpoch, false
+		return nil
 	}
-	return m.localEpoch, m.local.eof
+	if err := m.local.seek(d); err != nil {
+		return err
+	}
+	m.localEpoch++
+	m.localEndedCB = false
+	return nil
+}
+
+func (m *mixerBusDecoder) LocalEOFState() (epoch uint64, atEOF bool, readErr error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.local == nil {
+		return m.localEpoch, false, nil
+	}
+	return m.localEpoch, m.local.eof, m.local.readErr
 }
 
 func (m *mixerBusDecoder) LocalPosition() time.Duration {
@@ -2253,8 +2276,9 @@ func (m *mixerBusDecoder) Close() {
 
 func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 	frames := len(buf) / 2
-	var fireEnd func(uint64)
+	var fireEnd func(uint64, error)
 	var fireEpoch uint64
+	var fireErr error
 
 	m.mu.Lock()
 	mode := m.mode
@@ -2295,7 +2319,7 @@ func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 
 			// Track C: Local Lossless Track (Mode 2)
 			if local != nil && m.localGain > 0.0005 {
-				ll, lr, ok := local.readFrame()
+				ll, lr, ok, readErr := local.readFrame()
 				if ok {
 					sumL += ll * m.localGain
 					sumR += lr * m.localGain
@@ -2303,6 +2327,7 @@ func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 					m.localEndedCB = true
 					fireEnd = m.onLocalEnd
 					fireEpoch = m.localEpoch
+					fireErr = readErr
 				}
 			}
 
@@ -2320,8 +2345,7 @@ func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 	m.mu.Unlock()
 
 	if fireEnd != nil {
-		ep := fireEpoch
-		go fireEnd(ep)
+		dispatchLocalEnd(fireEnd, fireEpoch, fireErr)
 	}
 	return frames * 2, nil
 }

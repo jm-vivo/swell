@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"math"
@@ -931,7 +932,10 @@ func TestNaNInfRejectedAtAllInputBoundaries(t *testing.T) {
 	rt := newResampledTrack(newZenSynth(0, 2*time.Second), nil, math.NaN(), true)
 	defer rt.close()
 	for range 256 {
-		l, r, ok := rt.readFrame()
+		l, r, ok, err := rt.readFrame()
+		if err != nil {
+			t.Fatalf("unexpected resampler err: %v", err)
+		}
 		if !ok {
 			break
 		}
@@ -1020,16 +1024,16 @@ func TestLocalPlaybackErrorAlbumDeleteAndEOFRace(t *testing.T) {
 	gen := a.audioGen
 	curID := a.audioTrackID
 	a.audioMu.Unlock()
-	curEpoch, _ := a.mixerBus.LocalEOFState()
+	curEpoch, _, _ := a.mixerBus.LocalEOFState()
 
 	// Not at EOF yet -> ignored
-	a.handleLocalTrackEOF(gen, curID, curEpoch)
+	a.handleLocalTrackEnd(gen, curID, curEpoch, nil)
 	if a.currentTrack(false).id != curID {
-		t.Fatal("handleLocalTrackEOF advanced track even though track was not at EOF")
+		t.Fatal("handleLocalTrackEnd advanced track even though track was not at EOF")
 	}
 	// Pause -> ignored
 	a.pause()
-	a.handleLocalTrackEOF(gen, curID, curEpoch)
+	a.handleLocalTrackEnd(gen, curID, curEpoch, nil)
 	if a.playing.Peek() || a.currentTrack(false).id != curID {
 		t.Fatal("stale EOF callback restarted paused playback")
 	}
@@ -1041,13 +1045,13 @@ func TestLocalPlaybackErrorAlbumDeleteAndEOFRace(t *testing.T) {
 	for range 4 {
 		_, _ = a.mixerBus.Read(pcmBuf)
 	}
-	eofEpoch, atEOF := a.mixerBus.LocalEOFState()
-	if !atEOF {
-		t.Fatal("expected mixerBus to reach real EOF after seeking to end and reading")
+	eofEpoch, atEOF, readErr := a.mixerBus.LocalEOFState()
+	if !atEOF || readErr != nil {
+		t.Fatalf("expected clean real EOF after seeking to end and reading, atEOF=%v err=%v", atEOF, readErr)
 	}
 	// Seek backwards before stale EOF callback executes on UI thread -> MUST be ignored!
 	a.seekTo(5 * time.Second)
-	a.handleLocalTrackEOF(gen, curID, eofEpoch)
+	a.handleLocalTrackEnd(gen, curID, eofEpoch, nil)
 	if a.currentTrack(false).id != curID {
 		t.Fatal("stale EOF callback fired after SeekLocal invalidated epoch")
 	}
@@ -1058,11 +1062,11 @@ func TestLocalPlaybackErrorAlbumDeleteAndEOFRace(t *testing.T) {
 	for range 4 {
 		_, _ = a.mixerBus.Read(pcmBuf)
 	}
-	eofEpoch2, atEOF2 := a.mixerBus.LocalEOFState()
-	if !atEOF2 {
-		t.Fatal("expected real EOF after pause+resume")
+	eofEpoch2, atEOF2, readErr2 := a.mixerBus.LocalEOFState()
+	if !atEOF2 || readErr2 != nil {
+		t.Fatalf("expected clean real EOF after pause+resume, atEOF=%v err=%v", atEOF2, readErr2)
 	}
-	a.handleLocalTrackEOF(gen, curID, eofEpoch2)
+	a.handleLocalTrackEnd(gen, curID, eofEpoch2, nil)
 	if a.currentTrack(false).id == curID {
 		t.Fatal("expected legitimate EOF after pause+resume to advance to next track")
 	}
@@ -1139,21 +1143,36 @@ func TestWebsitePresetImportAndValidation(t *testing.T) {
 		t.Fatalf("unexpected website preset numeric fields: %+v", p)
 	}
 
-	// Invalid presets must be rejected strictly (M7).
+	// Invalid presets must be rejected strictly (M7: missing required fields, nulls, out-of-range, bad enums).
 	badInputs := []string{
 		`null`,
 		`{}`,
 		`[]`,
-		`{"version":2,"sceneId":"deep_work"}`,
-		`{"version":1,"sceneId":"unknown_scene"}`,
-		`{"version":1,"sceneId":"deep_work","bedKind":"laser"}`,
-		`{"version":1,"sceneId":"deep_work","bed2Kind":"thunder"}`,
-		`{"version":1,"sceneId":"deep_work","theme":"neon_cyber"}`,
+		`{"version":2,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5}`,
+		`{"version":1,"sceneId":"deep_work"}`,
+		`{"version":1,"sceneId":"deep_work","density":null,"warmth":0.7,"pulse":0.5}`,
+		`{"version":1,"sceneId":"deep_work","density":38,"warmth":0.7,"pulse":0.5}`,
+		`{"version":1,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5,"bedKind":"rain"}`,
+		`{"version":1,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5,"bedKind":"rain","bedLevel":0.2,"bedTone":0.6,"bed2Kind":"ember"}`,
+		`{"version":1,"sceneId":"unknown_scene","density":0.4,"warmth":0.7,"pulse":0.5}`,
+		`{"version":1,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5,"bedKind":"laser","bedLevel":0.2,"bedTone":0.5}`,
+		`{"version":1,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5,"bedKind":"rain","bedLevel":0.2,"bedTone":0.5,"bed2Kind":"thunder","bed2Level":0.1}`,
+		`{"version":1,"sceneId":"deep_work","density":0.4,"warmth":0.7,"pulse":0.5,"theme":"neon_cyber"}`,
 	}
 	for _, raw := range badInputs {
 		if _, err := parsePresetJSON([]byte(raw), "x"); err == nil {
 			t.Fatalf("expected parsePresetJSON(%s) to fail", raw)
 		}
+	}
+
+	// Whitespace/case-variant enums must be normalized cleanly into canonical values (M7).
+	normRaw := `{"version":1,"name":"  Warm Desk  ","sceneId":" DEEP-WORK ","density":0.4,"warmth":0.7,"pulse":0.5,"bedKind":" WIND ","bedLevel":0.25,"bedTone":0.6,"bed2Kind":" EMBER ","bed2Level":0.15,"theme":" MOSS_RAIN "}`
+	normP, err := parsePresetJSON([]byte(normRaw), "fallback")
+	if err != nil {
+		t.Fatalf("expected normalized preset to parse cleanly, err=%v", err)
+	}
+	if normP.Name != "Warm Desk" || normP.SceneID != "deep_work" || normP.BedKind != bedWind || normP.Bed2Kind != bedEmber || normP.Theme != themeMossRain {
+		t.Fatalf("enums were not canonicalized: %+v", normP)
 	}
 }
 
@@ -1200,28 +1219,332 @@ func TestWebsiteAssetsTrackedAndFormPrivacy(t *testing.T) {
 }
 
 func TestLegacyTempCleanupAndFavoriteSoundscape(t *testing.T) {
-	// L1: Temp directory fallback cleanup removes app-owned swell-itunes folder cleanly.
+	// L1: Call real cleanupLegacyITunesCache() entry point with isolated TMPDIR & HOME,
+	// verifying both legacy paths are removed and unrelated sibling dirs stay intact.
 	fakeTmp := t.TempDir()
-	legacyDir := filepath.Join(fakeTmp, "swell-itunes", "previews")
-	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+	fakeHome := t.TempDir()
+	t.Setenv("TMPDIR", fakeTmp)
+	t.Setenv("HOME", fakeHome)
+
+	legacyTmpDir := filepath.Join(fakeTmp, "swell-itunes", "previews")
+	siblingKeepDir := filepath.Join(fakeTmp, "unrelated-app")
+	if err := os.MkdirAll(legacyTmpDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "preview.m4a"), []byte("x"), 0o600); err != nil {
+	if err := os.MkdirAll(siblingKeepDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cleanupLegacyITunesDir(fakeTmp)
-	if _, err := os.Stat(filepath.Join(fakeTmp, "swell-itunes")); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy swell-itunes dir removed, stat err=%v", err)
+	if err := os.WriteFile(filepath.Join(legacyTmpDir, "preview.m4a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keepFile := filepath.Join(siblingKeepDir, "keep.txt")
+	if err := os.WriteFile(keepFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cacheRoot, cacheErr := os.UserCacheDir()
+	var legacyCacheDir string
+	if cacheErr == nil && strings.HasPrefix(cacheRoot, fakeHome) {
+		legacyCacheDir = filepath.Join(cacheRoot, "Swell", "itunes")
+		if err := os.MkdirAll(legacyCacheDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacyCacheDir, "p.m4a"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// L2: favoriteScene computes highest cumulative listening time, not just currently selected scene.
+	cleanupLegacyITunesCache()
+
+	if _, err := os.Stat(filepath.Join(fakeTmp, "swell-itunes")); !os.IsNotExist(err) {
+		t.Fatalf("expected cleanupLegacyITunesCache() to remove TMPDIR/swell-itunes, stat err=%v", err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("expected unrelated sibling file untouched, stat err=%v", err)
+	}
+	if legacyCacheDir != "" {
+		if _, err := os.Stat(legacyCacheDir); !os.IsNotExist(err) {
+			t.Fatalf("expected cleanupLegacyITunesCache() to remove UserCacheDir/Swell/itunes, stat err=%v", err)
+		}
+	}
+
+	// L2: Per-scene fractional accumulators must NOT spill sub-second time across scenes.
 	a := newPlayerApp(true)
 	defer a.close()
+	baseNow := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	a.nowFn = func() time.Time { return baseNow }
+	a.selectSoundscape(0, true) // Focus
+	a.advanceActiveClocks(900*time.Millisecond, baseNow.Add(900*time.Millisecond))
+	a.selectSoundscape(1, true) // Deep Work
+	a.advanceActiveClocks(200*time.Millisecond, baseNow.Add(1100*time.Millisecond))
+	if a.sceneFocusSec["deep_work"] != 0 {
+		t.Fatalf("sub-second focus time spilled from Focus into Deep Work: %+v", a.sceneFocusSec)
+	}
+	a.selectSoundscape(0, true) // Back to Focus (+0.2s -> 1.1s total -> 1s)
+	a.advanceActiveClocks(200*time.Millisecond, baseNow.Add(1300*time.Millisecond))
+	if a.sceneFocusSec["focus"] != 1 || a.sceneFocusSec["deep_work"] != 0 {
+		t.Fatalf("unexpected independent per-scene focus accounting: %+v", a.sceneFocusSec)
+	}
+
+	// L2: favoriteScene computes highest cumulative listening time, not currently selected scene.
 	a.sceneFocusSec["calm_reading"] = 7200
 	a.sceneFocusSec["deep_work"] = 1800
-	a.activeScene.Set(0) // Focus currently selected
-	fav := a.favoriteScene(false)
-	if fav.id != "calm_reading" {
+	a.activeScene.Set(0)
+	if fav := a.favoriteScene(false); fav.id != "calm_reading" {
 		t.Fatalf("expected favoriteScene=calm_reading (7200s), got %q", fav.id)
+	}
+}
+
+// ---------- Round 2 Re-Review Targeted Edge-Case Regression Tests ----------
+
+// faultyTestDecoder simulates mid-playback decode failures (M2) and unseekable streams (M5).
+type faultyTestDecoder struct {
+	rate        int
+	ch          int
+	totalFrames int64
+	pos         int64
+	failReadAt  int64
+	readErr     error
+	seekErr     error
+}
+
+func (d *faultyTestDecoder) SampleRate() int { return d.rate }
+func (d *faultyTestDecoder) Channels() int   { return d.ch }
+func (d *faultyTestDecoder) Len() int64      { return d.totalFrames }
+func (d *faultyTestDecoder) SetPosition(frame int64) error {
+	if d.seekErr != nil {
+		return d.seekErr
+	}
+	d.pos = frame
+	return nil
+}
+func (d *faultyTestDecoder) Read(buf []float32) (int, error) {
+	if d.readErr != nil && d.pos >= d.failReadAt {
+		return 0, d.readErr
+	}
+	nFrames := min(len(buf)/d.ch, int(d.totalFrames-d.pos))
+	if d.readErr != nil && d.pos+int64(nFrames) > d.failReadAt {
+		nFrames = int(d.failReadAt - d.pos)
+	}
+	for i := range nFrames * d.ch {
+		buf[i] = 0.1
+	}
+	d.pos += int64(nFrames)
+	if d.readErr != nil && d.pos >= d.failReadAt {
+		return nFrames * d.ch, d.readErr
+	}
+	return nFrames * d.ch, nil
+}
+
+func TestH3ProBedQuickToggleSliderAndAlbumMixIsolation(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "state.json")
+
+	a := newPlayerApp(true)
+	a.statePath = stateFile
+	defer a.close()
+
+	// 1. Free user turns bed off, previews Pro Wind, waits for preview end.
+	a.setBedKind(bedOff)
+	a.setBedKind(bedWind)
+	if a.previewFeature.Peek() == "" {
+		t.Fatal("expected Pro preview active for bedWind")
+	}
+	a.endProPreview()
+	if a.bedKind.Peek() != bedOff {
+		t.Fatalf("expected bed reverted to bedOff, got %s", a.bedKind.Peek())
+	}
+
+	// Pressing Cmd+B (toggleBedQuick) must NEVER re-enable expired Pro Wind!
+	a.toggleBedQuick()
+	if a.bedKind.Peek() == bedWind || bedIsPro(a.bedKind.Peek()) {
+		t.Fatalf("toggleBedQuick bypassed Pro gate and restored %s", a.bedKind.Peek())
+	}
+	if a.bedKind.Peek() != bedRain {
+		t.Fatalf("expected toggleBedQuick fallback to Free bedRain, got %s", a.bedKind.Peek())
+	}
+
+	// Same check for setBedLevel restoring from bedOff after Pro preview expiry.
+	a.setBedKind(bedOff)
+	a.setBedKind(bedStream)
+	a.endProPreview()
+	a.setBedLevel(0.35)
+	if bedIsPro(a.bedKind.Peek()) {
+		t.Fatalf("setBedLevel bypassed Pro gate and restored %s", a.bedKind.Peek())
+	}
+
+	// 2. Free user pinning Pro dual-layer bed in albumBedMix must NOT persist Pro beds to disk
+	// and must be sanitized when preview ends so switching albums never re-triggers expired Pro beds.
+	a.coreMode.Set(modeLibrary)
+	a.activeAlbum.Set("local::test::previewAlbum")
+	a.setBedKind(bedWind)
+	a.setBed2Kind(bedEmber)
+	a.setBed2Level(0.22)
+	a.toggleAlbumMixPin()
+
+	reloaded := loadAppState(stateFile)
+	persistedPref := reloaded.AlbumBedMix["local::test::previewAlbum"]
+	if bedIsPro(persistedPref.Bed) || persistedPref.Bed2 != bedOff || persistedPref.Level2 != 0 {
+		t.Fatalf("Pro preview albumBedMix leaked to state.json: %+v", persistedPref)
+	}
+
+	a.endProPreview()
+	a.activeAlbum.Set("local::test::previewAlbum")
+	a.applyAlbumBedMixIfPinned()
+	if bedIsPro(a.bedKind.Peek()) || a.bed2Kind.Peek() != bedOff || a.previewFeature.Peek() != "" {
+		t.Fatalf("expired albumBedMix re-enabled Pro bed after endProPreview: bed=%s bed2=%s preview=%q",
+			a.bedKind.Peek(), a.bed2Kind.Peek(), a.previewFeature.Peek())
+	}
+}
+
+func TestM2MidPlaybackDecodeErrorAndM5SeekFailure(t *testing.T) {
+	a := newPlayerApp(true)
+	defer a.close()
+	a.coreMode.Set(modeLibrary)
+	a.mixerBus.SetMode(modeLibrary)
+	a.playing.Set(true)
+	cur := a.currentTrack(false)
+
+	// M5: Unseekable decoder returns error on SetPosition -> seekTo must fail without corrupting position!
+	unseekable := &faultyTestDecoder{
+		rate:        48000,
+		ch:          2,
+		totalFrames: 48000 * 60,
+		seekErr:     errors.New("unseekable stream"),
+	}
+	rtUnseek := newResampledTrack(unseekable, nil, 0, false)
+	a.mixerBus.SetLocalTrack(rtUnseek, nil)
+	a.position.Set(3 * time.Second)
+	if ok := a.seekTo(25 * time.Second); ok {
+		t.Fatal("expected seekTo to return false when decoder SetPosition fails")
+	}
+	if a.position.Peek() == 25*time.Second {
+		t.Fatalf("seekTo corrupted UI position to 25s despite seek failure: got %v", a.position.Peek())
+	}
+
+	// M2: Mid-playback non-EOF decode error must pause with error message instead of looping nextTrack(true)!
+	corruptErr := errors.New("corrupt audio frame")
+	corruptDec := &faultyTestDecoder{
+		rate:        48000,
+		ch:          2,
+		totalFrames: 48000 * 10,
+		failReadAt:  1200,
+		readErr:     corruptErr,
+	}
+	rtCorrupt := newResampledTrack(corruptDec, nil, 0, false)
+	a.audioMu.Lock()
+	a.audioGen++
+	gen := a.audioGen
+	a.audioTrackID = cur.id
+	a.audioMu.Unlock()
+
+	errCh := make(chan error, 1)
+	epCh := make(chan uint64, 1)
+	a.mixerBus.SetLocalTrack(rtCorrupt, func(epoch uint64, readErr error) {
+		epCh <- epoch
+		errCh <- readErr
+	})
+	pcmBuf := make([]float32, 4800*2)
+	for range 3 {
+		_, _ = a.mixerBus.Read(pcmBuf)
+	}
+	var gotEp uint64
+	var gotErr error
+	select {
+	case gotEp = <-epCh:
+		gotErr = <-errCh
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for mid-playback decode error callback")
+	}
+	if gotErr == nil {
+		t.Fatal("expected non-nil decode error from mid-playback failure, got nil (misclassified as EOF)")
+	}
+	// Invoking handleLocalTrackEnd with the decode error must PAUSE, keep track, and report error (no auto-retry loop!).
+	a.handleLocalTrackEnd(gen, cur.id, gotEp, gotErr)
+	if a.playing.Peek() {
+		t.Fatal("expected playback paused after mid-playback decode error")
+	}
+	if a.currentTrack(false).id != cur.id {
+		t.Fatalf("expected mid-playback decode error NOT to auto-advance track, got %q", a.currentTrack(false).id)
+	}
+	if a.loadingMsg.Peek() == "" {
+		t.Fatal("expected error message surfaced in loadingMsg on mid-playback decode error")
+	}
+}
+
+func TestH1ResetRolloverTrayRefreshAndH2PausedExpiry(t *testing.T) {
+	baseNow := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
+	now := baseNow
+
+	a := newPlayerApp(true)
+	a.nowFn = func() time.Time { return now }
+	defer a.close()
+
+	// H1a: Reset countdown updates tray each second, and crossing 0 carries overflow into focus timer & stats.
+	a.setFocusTimer(45)
+	a.enterResetMode()
+	syncBefore := a.traySyncCount
+	a.advanceActiveClocks(time.Second, now.Add(time.Second))
+	if a.traySyncCount <= syncBefore {
+		t.Fatal("expected syncTray() called when Reset countdown second changes")
+	}
+	if got := a.trayTitleForState(); got != "2:59" {
+		t.Fatalf("expected Reset tray title 2:59, got %q", got)
+	}
+	// Fast-forward to 2s remaining in Reset, then deliver a 12s delta -> 2s finishes Reset + 10s rolls into Focus!
+	a.resetRemExact = 2 * time.Second
+	a.resetRemaining.Set(2 * time.Second)
+	a.advanceActiveClocks(12*time.Second, now.Add(13*time.Second))
+	if a.resetActive.Peek() {
+		t.Fatal("expected Reset to have exited")
+	}
+	if gotRem := a.timerRemExact; (gotRem - (45*time.Minute - 10*time.Second)).Abs() > 10*time.Millisecond {
+		t.Fatalf("expected 10s overflow from Reset rolled into Focus timer, got rem=%v", gotRem)
+	}
+	if a.dailyFocusSec[now.Format("2006-01-02")] != 10 {
+		t.Fatalf("expected 10s overflow recorded in dailyFocusSec, got %d", a.dailyFocusSec[now.Format("2006-01-02")])
+	}
+
+	// H1b: Focus countdown tray refreshes immediately on minute boundary (45m -> 44m), independent of dailyFocusSec modulo.
+	a.timerRemExact = 44*time.Minute + 2*time.Second
+	a.timerRemaining.Set(a.timerRemExact)
+	syncBefore = a.traySyncCount
+	a.advanceActiveClocks(3*time.Second, now.Add(16*time.Second))
+	if a.traySyncCount <= syncBefore {
+		t.Fatal("expected syncTray() when Focus countdown crosses 45m -> 44m display boundary")
+	}
+	if got := a.trayTitleForState(); got != "44m" {
+		t.Fatalf("expected Focus tray title 44m, got %q", got)
+	}
+
+	// H2: License expiry while PAUSED downgrades via paused tick() AND immediately on play().
+	a2 := newPlayerApp(true)
+	now2 := baseNow
+	a2.nowFn = func() time.Time { return now2 }
+	defer a2.close()
+	a2.startSevenDayTrial()
+	a2.setTheme(themeMossRain)
+	a2.pause()
+
+	// Expire trial while paused, step paused tick() -> must downgrade even while paused!
+	now2 = now2.Add(7*24*time.Hour + time.Minute)
+	a2.tick(ui.Frame{Now: now2, Delta: 11 * time.Second})
+	if a2.licenseTierSig.Peek() != tierFree || a2.activeTheme.Peek() != themeKaresansui {
+		t.Fatalf("expected paused license check to downgrade expired trial, tier=%s theme=%s",
+			a2.licenseTierSig.Peek(), a2.activeTheme.Peek())
+	}
+
+	// Also verify play() immediately enforces license expiry before starting playback.
+	a3 := newPlayerApp(true)
+	now3 := baseNow
+	a3.nowFn = func() time.Time { return now3 }
+	defer a3.close()
+	a3.startSevenDayTrial()
+	a3.selectSoundscape(2, false) // Light Flow (Pro)
+	a3.pause()
+	now3 = now3.Add(7*24*time.Hour + time.Minute)
+	a3.play()
+	if a3.licenseTierSig.Peek() != tierFree || a3.activeScene.Peek() == 2 {
+		t.Fatalf("expected play() to immediately downgrade expired trial before playback, tier=%s scene=%d",
+			a3.licenseTierSig.Peek(), a3.activeScene.Peek())
 	}
 }

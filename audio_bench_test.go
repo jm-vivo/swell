@@ -4,7 +4,9 @@ import (
 	"io"
 	"math"
 	"math/cmplx"
+	"runtime"
 	"testing"
+	"time"
 )
 
 const benchFrames = 1024 // 1024 stereo frames @ 48 kHz ≈ 21.333 ms real-time audio
@@ -438,6 +440,23 @@ func TestAudioSceneSwitchClickFree(t *testing.T) {
 	}
 }
 
+// waitForAllocQuiescence waits briefly for any ambient runtime/GPU background
+// goroutine to stop allocating so testing.AllocsPerRun measures only the DSP
+// hot path deterministically on slower CI VMs without relaxing the == 0 check.
+func waitForAllocQuiescence() {
+	deadline := time.Now().Add(2 * time.Second)
+	var m1, m2 runtime.MemStats
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		runtime.ReadMemStats(&m1)
+		time.Sleep(15 * time.Millisecond)
+		runtime.ReadMemStats(&m2)
+		if m2.Mallocs == m1.Mallocs {
+			return
+		}
+	}
+}
+
 func TestAudioZeroAllocHotPath(t *testing.T) {
 	sc := soundscapes[0]
 	synth := newEndlessSoundscape(0, sc.baseDensity, sc.baseWarmth, sc.basePulse)
@@ -450,6 +469,7 @@ func TestAudioZeroAllocHotPath(t *testing.T) {
 	for range 40 {
 		_, _ = bus.Read(buf)
 	}
+	waitForAllocQuiescence()
 
 	allocsSoundscape := testing.AllocsPerRun(50, func() {
 		synth.renderBlockStereo(buf)
@@ -603,7 +623,10 @@ func TestAudioResamplerRatesAccuracyAndAntiAliasing(t *testing.T) {
 		var maxStep float64
 		prev := 0.0
 		for {
-			l, r, ok := rt.readFrame()
+			l, r, ok, err := rt.readFrame()
+			if err != nil {
+				t.Fatalf("rate %d unexpected decode error: %v", rate, err)
+			}
 			if !ok {
 				break
 			}
@@ -642,7 +665,10 @@ func TestAudioResamplerRatesAccuracyAndAntiAliasing(t *testing.T) {
 		var sumSq float64
 		var count int
 		for i := 0; i < synthRate; i++ {
-			l, _, ok := rt.readFrame()
+			l, _, ok, err := rt.readFrame()
+			if err != nil {
+				t.Fatalf("96kHz anti-alias read err: %v", err)
+			}
 			if !ok {
 				break
 			}

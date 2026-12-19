@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/png"
 	"math"
-	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -244,16 +243,8 @@ func (st *swellTray) sync() {
 		}
 	}
 
-	// Menu bar compact title: show countdown minutes while actively focusing.
-	if playing && a.resetActive.Peek() {
-		st.tray.SetTitle(formatClock(a.resetRemaining.Peek()))
-	} else if playing && mode == modeSoundscape && a.timerMin.Peek() > 0 {
-		rem := a.timerRemaining.Peek()
-		mins := max(1, int((rem+time.Minute-time.Second)/time.Minute))
-		st.tray.SetTitle(fmt.Sprintf("%dm", mins))
-	} else {
-		st.tray.SetTitle("")
-	}
+	// Menu bar compact title: show countdown seconds in Reset or minutes in Focus.
+	st.tray.SetTitle(a.trayTitleForState())
 
 	if mode == modeSoundscape && scIdx >= 0 && scIdx < len(soundscapes) {
 		title := sceneDisplayName(soundscapes[scIdx], zh)
