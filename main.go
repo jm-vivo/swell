@@ -144,21 +144,21 @@ type playerApp struct {
 	presetsRev     *ui.Signal[int]
 
 	// Focus Timer, Reset Countdown & Local Stats.
-	timerMin         *ui.Signal[int] // 0 = endless flow, 25/45/60/90 = countdown
-	timerRemaining   *ui.Signal[time.Duration]
-	flowElapsed      *ui.Signal[time.Duration]
-	resetRemaining   *ui.Signal[time.Duration]
-	timerRemExact    time.Duration
-	flowElapsedExact time.Duration
-	resetRemExact    time.Duration
-	previewRemExact  time.Duration
-	lastClockAt      time.Time
-	bgClockStop      chan struct{}
-	licenseWatchStop chan struct{}
-	rhythmID         *ui.Signal[string]
-	dailyFocusSec    map[string]int
-	sceneFocusSec    map[string]int
-	sceneFocusAccum  map[string]float64
+	timerMin            *ui.Signal[int] // 0 = endless flow, 25/45/60/90 = countdown
+	timerRemaining      *ui.Signal[time.Duration]
+	flowElapsed         *ui.Signal[time.Duration]
+	resetRemaining      *ui.Signal[time.Duration]
+	timerRemExact       time.Duration
+	flowElapsedExact    time.Duration
+	resetRemExact       time.Duration
+	previewRemExact     time.Duration
+	lastClockAt         time.Time
+	bgClockStop         chan struct{}
+	licenseWatchStop    chan struct{}
+	rhythmID            *ui.Signal[string]
+	dailyFocusSec       map[string]int
+	sceneFocusSec       map[string]int
+	sceneFocusAccum     map[string]float64
 	totalSessions       int
 	statsRev            *ui.Signal[int]
 	focusAccumSec       float64
@@ -172,18 +172,23 @@ type playerApp struct {
 	drainingLaunches bool
 
 	// Transparent licensing & 3-min non-blocking Pro contextual preview.
-	licenseTierSig    *ui.Signal[licenseTier]
-	trialDaysLeft     *ui.Signal[int]
-	trialEligible     *ui.Signal[bool]
-	trialStartedUnix  int64
-	licenseKey        string
-	licenseInput      *ui.Signal[string]
-	licenseStatusMsg  *ui.Signal[string]
-	licenseCheckAccum float64
-	previewFeature    *ui.Signal[string]
-	previewRemaining  *ui.Signal[time.Duration]
-	committed         committedProfile
-	nowFn             func() time.Time
+	licenseTierSig       *ui.Signal[licenseTier]
+	selectedPlan         *ui.Signal[licenseTier]
+	trialDaysLeft        *ui.Signal[int]
+	trialEligible        *ui.Signal[bool]
+	trialStartedUnix     int64
+	licenseKey           string
+	licenseInput         *ui.Signal[string]
+	licenseStatusMsg     *ui.Signal[string]
+	licenseCheckAccum    float64
+	previewFeature       *ui.Signal[string]
+	previewRemaining     *ui.Signal[time.Duration]
+	committed            committedProfile
+	nowFn                func() time.Time
+	openURLFn            func(string) error
+	checkoutWebRoot      string
+	disableLocalCheckout bool
+	checkoutSrv          checkoutServer
 
 	// Local Library state signals (100% pure local + built-in Garden Hours).
 	tracks            []track
@@ -416,6 +421,7 @@ func newPlayerApp(headless bool) *playerApp {
 		statsRev:         ui.NewSignal(0),
 
 		licenseTierSig:   ui.NewSignal(tier),
+		selectedPlan:     ui.NewSignal(initialSelectedPlan(tier)),
 		trialDaysLeft:    ui.NewSignal(trialDays),
 		trialEligible:    ui.NewSignal(tier == tierFree && st.TrialStartedUnix == 0),
 		trialStartedUnix: st.TrialStartedUnix,
@@ -688,6 +694,9 @@ func (a *playerApp) activateLicenseKey(rawKey string) error {
 	}
 	a.licenseKey = strings.TrimSpace(rawKey)
 	a.licenseTierSig.Set(payload.Tier)
+	if payload.Tier == tierAnnual || payload.Tier == tierLifetime {
+		a.selectedPlan.Set(payload.Tier)
+	}
 	a.trialDaysLeft.Set(0)
 	a.trialEligible.Set(false)
 	a.clearProPreviewState()
@@ -1837,6 +1846,7 @@ func (a *playerApp) stopLicenseWatchdog() {
 func (a *playerApp) close() {
 	a.stopBgClock()
 	a.stopLicenseWatchdog()
+	a.closeCheckoutServer()
 	a.persistState()
 	a.saveLibrary()
 	if a.tray != nil {

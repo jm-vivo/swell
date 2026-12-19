@@ -1715,6 +1715,30 @@
     state.currency = "USD";
   }
 
+  function handleInitialCheckoutQuery() {
+    var params = null;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch (_) {
+      return;
+    }
+    var plan = params.get("plan");
+    if (plan !== "pro_annual" && plan !== "pro_lifetime_v1") {
+      return;
+    }
+    var pricing = document.getElementById("pricing");
+    if (pricing && typeof pricing.scrollIntoView === "function") {
+      pricing.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+    if (params.get("checkout") === "1") {
+      window.SwellCheckout.open({
+        plan: plan,
+        currency: state.currency,
+        locale: state.lang
+      });
+    }
+  }
+
   function boot() {
     detectInitialLocale();
     initNavigation();
@@ -1724,6 +1748,7 @@
     initModalAndButtons();
     initEarlyBirdForm();
     applyTranslations();
+    handleInitialCheckoutQuery();
   }
 
   if (document.readyState === "loading") {

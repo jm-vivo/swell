@@ -444,9 +444,9 @@ var (
 		s.Background(colSheetBg),
 		s.BorderWidth(1),
 		s.BorderColor(rgba(255, 255, 255, 0.16)),
-		s.Padding(26, 28),
+		s.Padding(22, 26),
 		s.Justify(s.SpaceBetween),
-		s.Gap(14),
+		s.Gap(10),
 		s.ZIndex(25),
 	)
 
@@ -1311,7 +1311,7 @@ func (a *playerApp) buildSculptBedSection() {
 					}
 					ui.Box().
 						Role(ui.RoleButton).
-						Label("Bed " + string(kind)).
+						Label("Bed "+string(kind)).
 						Focusable().
 						Style(st, s.Padding(2.5, 7)).
 						OnClick(func() { a.setBedKind(kind) }).
@@ -1364,7 +1364,7 @@ func (a *playerApp) buildSculptBedSection() {
 					preset := p
 					ui.Box().
 						Role(ui.RoleButton).
-						Label("Preset " + preset.Name).
+						Label("Preset "+preset.Name).
 						Focusable().
 						Style(stPillBase, s.Padding(2, 7)).
 						OnClick(func() { a.applyPreset(preset) }).
@@ -1923,65 +1923,243 @@ func (a *playerApp) buildLicenseOverlay() {
 				})
 		})
 
-		// Transparent 3-tier pricing cards
+		// Transparent 3-tier pricing cards (clickable plans with explicit purchase CTAs)
 		ui.Dynamic(func() {
+			st := a.tr(true)
 			zh := a.isZH(true)
 			tier := a.licenseTierSig.Get()
+			selected := a.selectedPlan.Get()
+
+			type ctaTone int
+			const (
+				ctaMuted ctaTone = iota
+				ctaOutlineAmber
+				ctaSolidAmber
+				ctaOwnedAmber
+			)
 			type cardInfo struct {
+				plan              licenseTier
+				a11yLabel         string
 				name, price, note string
 				items             []string
+				ctaText           string
+				ctaStyle          ctaTone
 				highlight         bool
 				active            bool
 			}
+
+			freeCTA := st.btnPlanIncluded
+			if tier == tierFree {
+				freeCTA = st.btnPlanCurrent
+			}
+
+			annualCTA := st.btnBuyAnnual
+			annualTone := ctaSolidAmber
+			if selected == tierLifetime && (tier == tierFree || tier == tierTrial) {
+				annualTone = ctaOutlineAmber
+			}
+			switch tier {
+			case tierAnnual:
+				annualCTA = st.btnPlanActive
+				annualTone = ctaOwnedAmber
+			case tierLifetime:
+				annualCTA = st.btnPlanIncluded
+				annualTone = ctaMuted
+			}
+
+			lifetimeCTA := st.btnBuyLifetime
+			lifetimeTone := ctaOutlineAmber
+			if selected == tierLifetime && tier != tierLifetime {
+				lifetimeTone = ctaSolidAmber
+			}
+			switch tier {
+			case tierAnnual:
+				lifetimeCTA = st.btnUpgradeLifetime
+				lifetimeTone = ctaSolidAmber
+			case tierLifetime:
+				lifetimeCTA = st.btnPlanActive
+				lifetimeTone = ctaOwnedAmber
+			}
+
+			annualHighlight := tier == tierAnnual || (tier != tierLifetime && selected == tierAnnual)
+			lifetimeHighlight := tier == tierLifetime || (tier != tierLifetime && selected == tierLifetime)
+
 			var cards []cardInfo
 			if zh {
 				cards = []cardInfo{
-					{"永久免费版", "¥0", "无限时长 · 零广告", []string{"· 日常专注 & 深度攻坚", "· 完整本地无损播放", "· 粉红噪 & 细雨基础叠层"}, false, tier == tierFree},
-					{"Pro 年付", "¥88/年", "早鸟 ¥68 · 海外 $39", []string{"· 全部 5 声景 + 3D 调音", "· 全部纹理 + 专辑记忆", "· 菜单栏高阶控制与统计"}, true, tier == tierAnnual || tier == tierTrial},
-					{"Pro 买断 v1", "¥128", "早鸟 ¥98 · 海外 $79", []string{"· 一次性买断 v1.x 全量", "· 永久保留 · 离线密钥", "· 3 台个人电脑通用"}, false, tier == tierLifetime},
+					{
+						plan:      tierFree,
+						a11yLabel: "Select Free Forever plan",
+						name:      "永久免费版",
+						price:     "¥0",
+						note:      "无限时长 · 零广告",
+						items:     []string{"· 日常专注 & 深度攻坚", "· 完整本地无损播放", "· 粉红噪 & 细雨基础叠层"},
+						ctaText:   freeCTA,
+						ctaStyle:  ctaMuted,
+						active:    tier == tierFree,
+					},
+					{
+						plan:      tierAnnual,
+						a11yLabel: "Purchase Pro Annual",
+						name:      "Pro 年付",
+						price:     "¥88/年",
+						note:      "早鸟 ¥68 · 海外 $39",
+						items:     []string{"· 全部 5 声景 + 3D 调音", "· 全部纹理 + 专辑记忆", "· 菜单栏高阶控制与统计"},
+						ctaText:   annualCTA,
+						ctaStyle:  annualTone,
+						highlight: annualHighlight,
+						active:    tier == tierAnnual,
+					},
+					{
+						plan:      tierLifetime,
+						a11yLabel: "Purchase Pro Lifetime v1",
+						name:      "Pro 买断 v1",
+						price:     "¥128",
+						note:      "早鸟 ¥98 · 海外 $79",
+						items:     []string{"· 一次性买断 v1.x 全量", "· 永久保留 · 离线密钥", "· 3 台个人电脑通用"},
+						ctaText:   lifetimeCTA,
+						ctaStyle:  lifetimeTone,
+						highlight: lifetimeHighlight,
+						active:    tier == tierLifetime,
+					},
 				}
 			} else {
 				cards = []cardInfo{
-					{"Free Forever", "$0", "Unlimited time · Zero ads", []string{"· Focus & Deep Work DSP", "· Full local FLAC/WAV", "· Pink noise & Rain bed"}, false, tier == tierFree},
-					{"Pro Annual", "$39/yr", "Early Bird $29/yr", []string{"· All 5 scenes + 3D sculpt", "· Full beds + album mix", "· Menu Bar & local stats"}, true, tier == tierAnnual || tier == tierTrial},
-					{"Pro Lifetime v1", "$79", "Early Bird $49–$59", []string{"· One-time v1.x license", "· Never revoked · Offline", "· 3 personal devices"}, false, tier == tierLifetime},
+					{
+						plan:      tierFree,
+						a11yLabel: "Select Free Forever plan",
+						name:      "Free Forever",
+						price:     "$0",
+						note:      "Unlimited time · Zero ads",
+						items:     []string{"· Focus & Deep Work DSP", "· Full local FLAC/WAV", "· Pink noise & Rain bed"},
+						ctaText:   freeCTA,
+						ctaStyle:  ctaMuted,
+						active:    tier == tierFree,
+					},
+					{
+						plan:      tierAnnual,
+						a11yLabel: "Purchase Pro Annual",
+						name:      "Pro Annual",
+						price:     "$39/yr",
+						note:      "Early Bird $29/yr",
+						items:     []string{"· All 5 scenes + 3D sculpt", "· Full beds + album mix", "· Menu Bar & local stats"},
+						ctaText:   annualCTA,
+						ctaStyle:  annualTone,
+						highlight: annualHighlight,
+						active:    tier == tierAnnual,
+					},
+					{
+						plan:      tierLifetime,
+						a11yLabel: "Purchase Pro Lifetime v1",
+						name:      "Pro Lifetime v1",
+						price:     "$79",
+						note:      "Early Bird $49–$59",
+						items:     []string{"· One-time v1.x license", "· Never revoked · Offline", "· 3 personal devices"},
+						ctaText:   lifetimeCTA,
+						ctaStyle:  lifetimeTone,
+						highlight: lifetimeHighlight,
+						active:    tier == tierLifetime,
+					},
 				}
 			}
 
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).Children(func() {
 				for _, c := range cards {
+					card := c
 					bg := rgba(255, 255, 255, 0.05)
-					bd := rgba(255, 255, 255, 0.14)
+					bd := rgba(255, 255, 255, 0.15)
+					hoverBg := rgba(255, 255, 255, 0.09)
+					hoverBd := rgba(255, 255, 255, 0.32)
 					priceCol := colWhite
-					if c.highlight {
+					if card.highlight {
 						bg = colAmber.Alpha(0.09)
-						bd = colAmber.Alpha(0.50)
+						bd = colAmber.Alpha(0.52)
+						hoverBg = colAmber.Alpha(0.15)
+						hoverBd = colAmber.Alpha(0.85)
 						priceCol = colAmber
+					} else if card.plan != tierFree {
+						hoverBg = colAmber.Alpha(0.08)
+						hoverBd = colAmber.Alpha(0.58)
 					}
-					ui.Column().Style(
-						s.Grow(1),
-						s.Padding(12),
-						s.Radius(14),
-						s.Background(bg),
-						s.BorderWidth(0.9),
-						s.BorderColor(bd),
-						s.Gap(4),
-					).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-							ui.Text(c.name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(colWhite92))
-							ui.Spacer()
-							if c.active {
-								ui.Icon(iconCheck).Style(s.Width(11), s.Height(11), s.TextColor(colAmber))
+
+					ctaBg := rgba(255, 255, 255, 0.07)
+					ctaBd := rgba(255, 255, 255, 0.16)
+					ctaFg := colWhite72
+					ctaWeight := s.Medium
+					switch card.ctaStyle {
+					case ctaSolidAmber:
+						ctaBg = colAmber
+						ctaBd = colAmber
+						ctaFg = colPlayGlyph
+						ctaWeight = s.Semibold
+					case ctaOutlineAmber:
+						ctaBg = colAmber.Alpha(0.14)
+						ctaBd = colAmber.Alpha(0.56)
+						ctaFg = colAmber
+						ctaWeight = s.Semibold
+					case ctaOwnedAmber:
+						ctaBg = colAmber.Alpha(0.12)
+						ctaBd = colAmber.Alpha(0.45)
+						ctaFg = colAmber
+						ctaWeight = s.Semibold
+					}
+
+					ui.Column().
+						Role(ui.RoleButton).
+						Label(card.a11yLabel).
+						Focusable().
+						Style(
+							s.Grow(1),
+							s.Padding(11, 12),
+							s.Radius(14),
+							s.Background(bg),
+							s.BorderWidth(0.95),
+							s.BorderColor(bd),
+							s.Justify(s.SpaceBetween),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(hoverBg), s.BorderColor(hoverBd)),
+							s.Pressed(s.Scale(0.985)),
+							s.FocusVisible(s.BorderWidth(1.5), s.BorderColor(colAmber)),
+							ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+						).
+						OnClick(func() {
+							if card.plan == tierFree {
+								a.selectFreePlan()
+							} else {
+								a.startCheckout(card.plan)
 							}
+						}).
+						Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+									ui.Text(card.name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(colWhite92))
+									ui.Spacer()
+									if card.active {
+										ui.Icon(iconCheck).Style(s.Width(11), s.Height(11), s.TextColor(colAmber))
+									}
+								})
+								ui.Text(card.price).Style(s.FontSize(19), s.FontWeight(s.Bold), s.TextColor(priceCol), s.FontFeatures("tnum"))
+								ui.Text(card.note).Style(s.FontSize(9.5), s.TextColor(colWhite52))
+								ui.Column().Style(s.Gap(2.5), s.Margin(3, 0, 0, 0)).Children(func() {
+									for _, it := range card.items {
+										ui.Text(it).Style(s.FontSize(10), s.TextColor(colWhite82))
+									}
+								})
+							})
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.Height(26),
+								s.Radius(999),
+								s.Background(ctaBg),
+								s.BorderWidth(0.85),
+								s.BorderColor(ctaBd),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Children(func() {
+								ui.Text(card.ctaText).Style(s.FontSize(10), s.FontWeight(ctaWeight), s.TextColor(ctaFg), s.SingleLine(true))
+							})
 						})
-						ui.Text(c.price).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(priceCol), s.FontFeatures("tnum"))
-						ui.Text(c.note).Style(s.FontSize(9.5), s.TextColor(colWhite52))
-						ui.Column().Style(s.Gap(3), s.Margin(4, 0, 0, 0)).Children(func() {
-							for _, it := range c.items {
-								ui.Text(it).Style(s.FontSize(10), s.TextColor(colWhite82))
-							}
-						})
-					})
 				}
 			})
 		})
@@ -2000,7 +2178,18 @@ func (a *playerApp) buildLicenseOverlay() {
 			ui.Text(func() string {
 				tier := a.licenseTierSig.Get()
 				eligible := a.trialEligible.Get()
-				if tier == tierTrial {
+				switch tier {
+				case tierLifetime:
+					if a.isZH(true) {
+						return "Pro 买断 v1 已永久激活 · v1.x 全量功能与 3 台设备离线授权生效中"
+					}
+					return "Pro Lifetime v1 active · All v1.x features unlocked offline (3 devices)"
+				case tierAnnual:
+					if a.isZH(true) {
+						return "Pro 年付授权生效中 · 全部 5 声景、3D 调音与材质主题已解锁"
+					}
+					return "Pro Annual license active · All 5 scenes, 3D sculpt & themes unlocked"
+				case tierTrial:
 					d := a.trialDaysLeft.Get()
 					if a.isZH(true) {
 						return fmt.Sprintf("7 天免绑卡 Pro 体验进行中 · 剩余 %d 天", d)
@@ -2081,7 +2270,7 @@ func (a *playerApp) buildLicenseOverlay() {
 						)
 						ui.Column().
 							Role(ui.RoleButton).
-							Label("Theme " + string(spec.id)).
+							Label("Theme "+string(spec.id)).
 							Focusable().
 							Style(
 								s.Grow(1),
