@@ -220,7 +220,9 @@ with open(sys.argv[1], "rb") as f:
     pl = plistlib.load(f)
 types = pl.get("CFBundleURLTypes")
 ok = isinstance(types, list) and any(
-    isinstance(t, dict) and "swell" in (t.get("CFBundleURLSchemes") or [])
+    isinstance(t, dict)
+    and isinstance(t.get("CFBundleURLSchemes"), list)
+    and any(isinstance(s, str) and s == "swell" for s in t["CFBundleURLSchemes"])
     for t in types
 )
 sys.exit(0 if ok else 1)

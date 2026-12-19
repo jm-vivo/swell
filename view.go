@@ -502,6 +502,7 @@ var scrollFadeMask = ui.LinearGradient{
 
 func (a *playerApp) view() {
 	a.c = ui.Current()
+	a.startLicenseWatchdog()
 	a.hydrateStartupLibrary()
 
 	// Complete keyboard shortcut matrix (Phase 3 Spec Section 5.3).

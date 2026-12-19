@@ -147,7 +147,7 @@ type soundscapePreset struct {
 	BedLevel float64 `json:"bedLevel"`
 	BedTone  float64 `json:"bedTone"`
 	Bed2Kind bedKind `json:"bed2Kind,omitempty"`
-	Bed2Lvl  float64 `json:"bed2Level,omitempty"`
+	Bed2Lvl  float64 `json:"bed2Level"`
 	Theme    themeID `json:"theme,omitempty"`
 }
 

@@ -466,6 +466,9 @@ func (a *playerApp) currentStoredLicenseState() storedAppState {
 
 func (a *playerApp) isProFeatureActive() bool {
 	sc := a.activeScene.Peek()
+	if sc >= 4 {
+		sc = a.prevNonResetScene
+	}
 	if sc >= 0 && sc < 4 {
 		spec := soundscapes[sc]
 		if spec.pro {
@@ -1352,6 +1355,22 @@ func (a *playerApp) exitResetMode(chime bool) {
 	if restore < 0 || restore >= 4 {
 		restore = 1
 	}
+	// Never silently restore a Pro soundscape after Reset without either active
+	// Pro access or a live remaining Pro preview countdown.
+	if soundscapes[restore].pro && !a.hasProAccess(false) {
+		if a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+			restore = a.committed.scene
+			if restore < 0 || restore >= 4 || soundscapes[restore].pro {
+				restore = 1
+			}
+			a.prevNonResetScene = restore
+			spec := soundscapes[restore]
+			a.sculptDensity.Set(spec.baseDensity)
+			a.sculptWarmth.Set(spec.baseWarmth)
+			a.sculptPulse.Set(spec.basePulse)
+			a.synth.SetSculpt(spec.baseDensity, spec.baseWarmth, spec.basePulse)
+		}
+	}
 	a.activeScene.Set(restore)
 	a.synth.SetScene(restore)
 	a.syncNowPlaying()
@@ -1747,25 +1766,30 @@ func (a *playerApp) stopBgClock() {
 
 // startLicenseWatchdog periodically checks license/trial expiry even while
 // playback is paused so an open paused app downgrades cleanly with 0% GPU load.
+// Must be invoked once a.c (UI context) is initialized inside view().
 func (a *playerApp) startLicenseWatchdog() {
 	if a.headless || a.c == nil || a.licenseWatchStop != nil {
+		return
+	}
+	a.startLicenseWatchdogLoop(30*time.Second, a.c.Post)
+}
+
+func (a *playerApp) startLicenseWatchdogLoop(interval time.Duration, post func(func())) {
+	if interval <= 0 || post == nil || a.licenseWatchStop != nil {
 		return
 	}
 	stop := make(chan struct{})
 	a.licenseWatchStop = stop
 	go func() {
-		tk := time.NewTicker(30 * time.Second)
+		tk := time.NewTicker(interval)
 		defer tk.Stop()
 		for {
 			select {
 			case <-stop:
 				return
-			case now := <-tk.C:
-				if a.c == nil {
-					return
-				}
-				a.c.Post(func() {
-					a.refreshLicenseState(now)
+			case <-tk.C:
+				post(func() {
+					a.refreshLicenseState(a.now())
 				})
 			}
 		}
@@ -2760,6 +2784,7 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 	}
 
 	wallDt := frameDelta.Seconds()
+	syncedTray := false
 
 	// Accumulate pure-local daily focus time and independent per-soundscape listening time.
 	a.focusAccumSec += wallDt
@@ -2771,6 +2796,8 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 		a.dailyFocusSec[today] += add
 		if a.dailyFocusSec[today]%60 < add {
 			a.statsRev.Update(func(n int) int { return n + 1 })
+			a.syncTray()
+			syncedTray = true
 		}
 	}
 	if a.coreMode.Peek() == modeSoundscape {
@@ -2806,13 +2833,15 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 				a.statsRev.Update(func(n int) int { return n + 1 })
 				a.timerRemaining.Set(a.timerRemExact)
 				a.persistState()
-				a.syncTray()
+				if !syncedTray {
+					a.syncTray()
+				}
 				if a.progEl.Valid() {
 					a.progEl.Repaint()
 				}
 			} else if int64(a.timerRemExact/time.Second) != prevSec {
 				a.timerRemaining.Set(a.timerRemExact)
-				if trayCountdownMinutes(a.timerRemExact) != prevTrayMin {
+				if !syncedTray && trayCountdownMinutes(a.timerRemExact) != prevTrayMin {
 					a.syncTray()
 				}
 				if a.progEl.Valid() {
@@ -3121,7 +3150,6 @@ func main() {
 		})
 		app.win = win
 		app.tray = initTrayAndShortcuts(app)
-		app.startLicenseWatchdog()
 		initAutomation(app)
 		win.OnClosed(func() {
 			app.close()

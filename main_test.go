@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1546,5 +1547,156 @@ func TestH1ResetRolloverTrayRefreshAndH2PausedExpiry(t *testing.T) {
 	if a3.licenseTierSig.Peek() != tierFree || a3.activeScene.Peek() == 2 {
 		t.Fatalf("expected play() to immediately downgrade expired trial before playback, tier=%s scene=%d",
 			a3.licenseTierSig.Peek(), a3.activeScene.Peek())
+	}
+}
+
+// ---------- Round 3 Re-Review Targeted Regression Tests (2 P1 + 3 P2) ----------
+
+func TestRound3WatchdogStartsOnViewAndDowngradesIdlePausedApp(t *testing.T) {
+	// P1-1a: Verify view() starts the real license watchdog once a.c = ui.Current() is initialized.
+	aView := newPlayerApp(true)
+	aView.headless = false // keep libraryPath/statePath/win nil so zero OS side effects
+	tt := ui.NewTester(aView.view, defaultWinW, defaultWinH)
+	if aView.c == nil {
+		t.Fatal("expected view() to initialize a.c")
+	}
+	if aView.licenseWatchStop == nil {
+		t.Fatal("expected view() to start license watchdog after a.c initialization")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+	aView.close()
+	if aView.licenseWatchStop != nil {
+		t.Fatal("expected close() to stop license watchdog")
+	}
+
+	// P1-1b: Stationary paused app (ZERO tick() calls) automatically downgrades via watchdog timer.
+	a := newPlayerApp(true)
+	var mu sync.Mutex
+	curNow := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	a.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curNow
+	}
+	defer a.close()
+
+	a.startSevenDayTrial()
+	a.setTheme(themeMossRain)
+	a.pause()
+
+	postCh := make(chan func(), 4)
+	a.startLicenseWatchdogLoop(10*time.Millisecond, func(fn func()) {
+		select {
+		case postCh <- fn:
+		default:
+		}
+	})
+
+	mu.Lock()
+	curNow = curNow.Add(7*24*time.Hour + time.Minute)
+	mu.Unlock()
+
+	select {
+	case fn := <-postCh:
+		fn()
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for paused license watchdog tick")
+	}
+	if a.licenseTierSig.Peek() != tierFree || a.activeTheme.Peek() != themeKaresansui {
+		t.Fatalf("expected idle paused watchdog to downgrade expired trial, tier=%s theme=%s",
+			a.licenseTierSig.Peek(), a.activeTheme.Peek())
+	}
+}
+
+func TestRound3ResetProPreviewBypassClosed(t *testing.T) {
+	// P1-2: Free user combo Cmd+3 -> Cmd+5 -> Cmd+B -> Esc must NOT strip Pro preview countdown.
+	a := newPlayerApp(true)
+	defer a.close()
+
+	a.selectSoundscape(2, true) // Cmd+3: Light Flow (Pro)
+	if a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+		t.Fatal("expected Pro preview active after selecting Light Flow")
+	}
+	a.enterResetMode() // Cmd+5: Reset sanctuary (activeScene == 4, prevNonResetScene == 2)
+	a.toggleBedQuick() // Cmd+B: toggle primary bed off while in Reset
+	if a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+		t.Fatalf("toggleBedQuick during Reset cleared active Pro preview countdown: feat=%q rem=%v",
+			a.previewFeature.Peek(), a.previewRemExact)
+	}
+	a.exitResetMode(false) // Esc: return from Reset -> preview must still be live!
+	if a.activeScene.Peek() != 2 || a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+		t.Fatalf("expected Light Flow restored WITH active preview countdown, scene=%d feat=%q rem=%v",
+			a.activeScene.Peek(), a.previewFeature.Peek(), a.previewRemExact)
+	}
+
+	// Defensive check: if preview expired or is absent while returning from Reset, never restore Pro scene.
+	a.enterResetMode()
+	a.clearProPreviewState()
+	a.exitResetMode(false)
+	if soundscapes[a.activeScene.Peek()].pro {
+		t.Fatalf("exitResetMode restored Pro scene %d without active preview", a.activeScene.Peek())
+	}
+}
+
+func TestRound3PresetZeroBed2RoundTrip(t *testing.T) {
+	// P2-1: Exported preset with bed2Kind=ember and bed2Level=0 must re-import cleanly.
+	dst := filepath.Join(t.TempDir(), "zero_bed2.swellpreset")
+	orig := soundscapePreset{
+		Version:  1,
+		Name:     "Quiet Hearth",
+		SceneID:  "deep_work",
+		Density:  0,
+		Warmth:   0,
+		Pulse:    0,
+		BedKind:  bedRain,
+		BedLevel: 0,
+		BedTone:  0,
+		Bed2Kind: bedEmber,
+		Bed2Lvl:  0,
+		Theme:    themeKaresansui,
+	}
+	if err := savePresetFile(dst, orig); err != nil {
+		t.Fatalf("savePresetFile failed: %v", err)
+	}
+	got, err := loadPresetFile(dst)
+	if err != nil {
+		t.Fatalf("loadPresetFile failed to re-import exported preset with bed2Level=0: %v", err)
+	}
+	if got.Bed2Kind != bedEmber || got.Bed2Lvl != 0 || got.BedKind != bedRain || got.BedLevel != 0 {
+		t.Fatalf("round-trip mismatch on zero-level bed2 preset: %+v", got)
+	}
+}
+
+func TestRound3TrayTodayStatsRefreshInFlowAndLibraryModes(t *testing.T) {
+	// P2-2: Crossing a 60s dailyFocusSec minute boundary must call syncTray() in Flow & Library modes.
+	baseNow := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+
+	// Endless Flow (timerMin == 0)
+	aFlow := newPlayerApp(true)
+	aFlow.nowFn = func() time.Time { return baseNow }
+	defer aFlow.close()
+	aFlow.setFocusTimer(0)
+	aFlow.play()
+	beforeFlow := aFlow.traySyncCount
+	aFlow.advanceActiveClocks(60*time.Second, baseNow.Add(60*time.Second))
+	if aFlow.traySyncCount <= beforeFlow {
+		t.Fatal("expected syncTray() to refresh Today's Focus on 60s rollover in Endless Flow mode")
+	}
+
+	// Local Library mode
+	aLib := newPlayerApp(true)
+	aLib.nowFn = func() time.Time { return baseNow }
+	defer aLib.close()
+	aLib.setCoreMode(modeLibrary)
+	aLib.play()
+	beforeLib := aLib.traySyncCount
+	aLib.advanceActiveClocks(60*time.Second, baseNow.Add(60*time.Second))
+	if aLib.traySyncCount <= beforeLib {
+		t.Fatal("expected syncTray() to refresh Today's Focus on 60s rollover in Local Library mode")
 	}
 }
