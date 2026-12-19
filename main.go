@@ -167,8 +167,9 @@ type playerApp struct {
 	lastSyncedTrayTitle string
 
 	// Cold-launch URL / file events arriving before UI context mounts (strict FIFO order).
-	pendingMu       sync.Mutex
-	pendingLaunches []pendingLaunchEvent
+	pendingMu        sync.Mutex
+	pendingLaunches  []pendingLaunchEvent
+	drainingLaunches bool
 
 	// Transparent licensing & 3-min non-blocking Pro contextual preview.
 	licenseTierSig    *ui.Signal[licenseTier]
@@ -222,9 +223,10 @@ type playerApp struct {
 	tray *swellTray
 
 	// Disable real OS audio / tray side effects during headless tests/renders.
-	headless    bool
-	forceShader bool
-	freezeTick  bool
+	headless           bool
+	asyncImportInTests bool
+	forceShader        bool
+	freezeTick         bool
 }
 
 type launchEventKind int
@@ -1130,12 +1132,12 @@ func (a *playerApp) applyPreset(p soundscapePreset) {
 		a.selectSoundscape(idx, a.playing.Peek())
 	}
 	a.setSculpt(p.Density, p.Warmth, p.Pulse)
+	a.setBedTone(p.BedTone)
 	if p.BedKind == "" || p.BedKind == bedOff {
 		a.setBedKind(bedOff)
 	} else {
 		a.setBedKind(p.BedKind)
 		a.setBedLevel(p.BedLevel)
-		a.setBedTone(p.BedTone)
 	}
 	if p.Bed2Kind == "" || p.Bed2Kind == bedOff {
 		a.setBed2Kind(bedOff)
@@ -2078,28 +2080,58 @@ func (a *playerApp) trayTitleForState() string {
 func (a *playerApp) attachUIContext(c *ui.Context) {
 	a.pendingMu.Lock()
 	a.c = c
-	events := a.pendingLaunches
-	a.pendingLaunches = nil
+	startDrain := c != nil && len(a.pendingLaunches) > 0 && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
 	a.pendingMu.Unlock()
 
-	if c != nil && len(events) > 0 {
-		c.Post(func() {
-			for i := 0; i < len(events); {
-				ev := events[i]
-				if ev.kind == launchEventURL {
-					a.handleDeepLink(ev.value)
-					i++
-					continue
-				}
-				// Coalesce adjacent file events while preserving strict FIFO order vs URLs.
-				var batch []string
-				for i < len(events) && events[i].kind == launchEventFile {
-					batch = append(batch, events[i].value)
-					i++
-				}
-				a.importPaths(batch, true, false)
-			}
-		})
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
+func (a *playerApp) enqueueLaunchEvent(ev pendingLaunchEvent) {
+	a.pendingMu.Lock()
+	a.pendingLaunches = append(a.pendingLaunches, ev)
+	c := a.c
+	startDrain := c != nil && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
+	a.pendingMu.Unlock()
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
+func (a *playerApp) drainNextLaunch() {
+	for {
+		a.pendingMu.Lock()
+		if len(a.pendingLaunches) == 0 {
+			a.drainingLaunches = false
+			a.pendingMu.Unlock()
+			return
+		}
+		ev := a.pendingLaunches[0]
+		if ev.kind == launchEventURL {
+			a.pendingLaunches = a.pendingLaunches[1:]
+			a.pendingMu.Unlock()
+			a.handleDeepLink(ev.value)
+			continue
+		}
+		// Pop adjacent file events into a single batch while preserving strict FIFO order vs URLs.
+		var batch []string
+		for len(a.pendingLaunches) > 0 && a.pendingLaunches[0].kind == launchEventFile {
+			batch = append(batch, a.pendingLaunches[0].value)
+			a.pendingLaunches = a.pendingLaunches[1:]
+		}
+		a.pendingMu.Unlock()
+
+		// If audio scanning runs asynchronously, yield until it finishes applying on the UI thread.
+		if a.importPathsWithDone(batch, true, false, a.drainNextLaunch) {
+			return
+		}
 	}
 }
 
@@ -2107,30 +2139,14 @@ func (a *playerApp) enqueueOpenURL(raw string) {
 	if strings.TrimSpace(raw) == "" {
 		return
 	}
-	a.pendingMu.Lock()
-	c := a.c
-	if c == nil {
-		a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventURL, value: raw})
-		a.pendingMu.Unlock()
-		return
-	}
-	a.pendingMu.Unlock()
-	c.Post(func() { a.handleDeepLink(raw) })
+	a.enqueueLaunchEvent(pendingLaunchEvent{kind: launchEventURL, value: raw})
 }
 
 func (a *playerApp) enqueueOpenFile(path string) {
 	if strings.TrimSpace(path) == "" {
 		return
 	}
-	a.pendingMu.Lock()
-	c := a.c
-	if c == nil {
-		a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventFile, value: path})
-		a.pendingMu.Unlock()
-		return
-	}
-	a.pendingMu.Unlock()
-	c.Post(func() { a.importPaths([]string{path}, true, false) })
+	a.enqueueLaunchEvent(pendingLaunchEvent{kind: launchEventFile, value: path})
 }
 
 func (a *playerApp) syncTray() {
@@ -2569,8 +2585,15 @@ func (a *playerApp) rescanFolders() {
 }
 
 func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
+	_ = a.importPathsWithDone(paths, playFirst, silent, nil)
+}
+
+// importPathsWithDone imports presets and audio paths, returning true if an
+// asynchronous scan goroutine was started (in which case onDone is called on
+// the UI thread after apply completes).
+func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent bool, onDone func()) bool {
 	if len(paths) == 0 {
-		return
+		return false
 	}
 	var audioPaths []string
 	for _, p := range paths {
@@ -2580,7 +2603,7 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 		audioPaths = append(audioPaths, p)
 	}
 	if len(audioPaths) == 0 {
-		return
+		return false
 	}
 	paths = audioPaths
 	existingByPath := make(map[string]track, len(a.tracks))
@@ -2714,19 +2737,24 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 		}
 	}
 
-	if a.headless || a.c == nil {
+	if (a.headless && !a.asyncImportInTests) || a.c == nil {
 		added, dirs, existing := scan()
 		apply(added, dirs, existing)
-		return
+		return false
 	}
 
+	c := a.c
 	a.loadingMsg.Set("Scanning…")
 	go func() {
 		added, dirs, existing := scan()
-		if a.c != nil {
-			a.c.Post(func() { apply(added, dirs, existing) })
-		}
+		c.Post(func() {
+			apply(added, dirs, existing)
+			if onDone != nil {
+				onDone()
+			}
+		})
 	}()
+	return true
 }
 
 // ---------- Wave Interaction, Frame Loop & Shader Render ----------

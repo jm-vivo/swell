@@ -1937,3 +1937,79 @@ func TestRound5PresetBedOffStaysOffAndSingleTraySyncWithPreviewExpiry(t *testing
 		t.Fatalf("expected final synced tray title 44m, got %q", a3.lastSyncedTrayTitle)
 	}
 }
+
+// ---------- Round 6 Re-Review Targeted Regression Tests (2 P2) ----------
+
+func TestRound6AsyncColdLaunchWAVThenURLPreservesFIFOAndBed2Tone(t *testing.T) {
+	// P2-1: Cold-launch async WAV scan followed by swell://scene/focus?play=1 MUST wait
+	// for the async WAV import to finish applying before executing Focus, so Focus is
+	// NEVER clobbered back to Library.
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "AsyncArtist", "AsyncAlbum", "01. AsyncTrack.wav")
+	if err := os.MkdirAll(filepath.Dir(wavPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestWAV(t, wavPath)
+
+	a := newPlayerApp(true)
+	a.asyncImportInTests = true // exercise real async goroutine path in importPathsWithDone while keeping OS audio headless
+	defer a.close()
+
+	a.enqueueOpenFile(wavPath)
+	a.enqueueOpenURL("swell://scene/focus?play=1")
+
+	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
+	// Pump frames until async WAV scan finishes and queued URL drains.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		a.pendingMu.Lock()
+		draining := a.drainingLaunches
+		rem := len(a.pendingLaunches)
+		a.pendingMu.Unlock()
+		if !draining && rem == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// WAV must be imported into library AND the subsequent Focus URL must be the final active state!
+	imported := false
+	for _, tr := range a.tracks {
+		if tr.path == wavPath {
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		t.Fatal("expected async cold-launch WAV track to be imported into library")
+	}
+	if a.coreMode.Peek() != modeSoundscape || a.activeScene.Peek() != 0 || !a.playing.Peek() {
+		t.Fatalf("async WAV import clobbered subsequent Focus URL: mode=%s scene=%d playing=%v",
+			a.coreMode.Peek(), a.activeScene.Peek(), a.playing.Peek())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+
+	// P2-2: Saving and restoring a preset with Bed1=Off + Bed2=Ember + BedTone=0.80 must restore BedTone=0.80
+	// (because BedTone shapes both primary and secondary ambient bed layers).
+	a2 := newPlayerApp(true)
+	defer a2.close()
+	a2.startSevenDayTrial()
+	a2.setBedKind(bedOff)
+	a2.setBed2Kind(bedEmber)
+	a2.setBed2Level(0.14)
+	a2.setBedTone(0.80)
+	a2.saveCurrentPreset("Ember Warmth")
+
+	a2.setBedTone(0.20)
+	a2.applyPreset(a2.presets[0])
+	if a2.bedKind.Peek() != bedOff || a2.bed2Kind.Peek() != bedEmber || math.Abs(a2.bedTone.Peek()-0.80) > 1e-6 {
+		t.Fatalf("expected Off + Ember + BedTone=0.80 restored, got bed1=%s bed2=%s tone=%.2f",
+			a2.bedKind.Peek(), a2.bed2Kind.Peek(), a2.bedTone.Peek())
+	}
+}
