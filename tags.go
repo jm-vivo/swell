@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -590,7 +591,7 @@ func parseReplayGain(key, val string) (float64, bool) {
 	s = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(s), "dB"), "db")
 	s = strings.TrimSpace(strings.TrimSuffix(s, "DB"))
 	db, err := strconv.ParseFloat(s, 64)
-	if err != nil || db < -24 || db > 18 {
+	if err != nil || math.IsNaN(db) || math.IsInf(db, 0) || db < -24 || db > 18 {
 		return 0, false
 	}
 	return db, true

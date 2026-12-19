@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,12 +165,49 @@ func loadPresetFile(path string) (soundscapePreset, error) {
 	if err != nil {
 		return soundscapePreset{}, err
 	}
+	return parsePresetJSON(raw, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+}
+
+func parsePresetJSON(raw []byte, fallbackName string) (soundscapePreset, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return soundscapePreset{}, errors.New("preset must be a JSON object")
+	}
 	var p soundscapePreset
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := json.Unmarshal(trimmed, &p); err != nil {
 		return soundscapePreset{}, err
 	}
-	if p.Name == "" {
-		p.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if p.Version != 1 {
+		return soundscapePreset{}, fmt.Errorf("unsupported preset version %d (expected 1)", p.Version)
+	}
+	idx := sceneIndexByID(p.SceneID)
+	if idx < 0 || idx >= 4 {
+		return soundscapePreset{}, fmt.Errorf("invalid or missing sceneId %q", p.SceneID)
+	}
+	if p.BedKind != "" {
+		if _, ok := parseBedKind(string(p.BedKind)); !ok {
+			return soundscapePreset{}, fmt.Errorf("invalid bedKind %q", p.BedKind)
+		}
+	} else {
+		p.BedKind = bedOff
+	}
+	if p.Bed2Kind != "" {
+		if _, ok := parseBedKind(string(p.Bed2Kind)); !ok {
+			return soundscapePreset{}, fmt.Errorf("invalid bed2Kind %q", p.Bed2Kind)
+		}
+	} else {
+		p.Bed2Kind = bedOff
+	}
+	if p.Theme != "" && themeByID(p.Theme).id != p.Theme {
+		return soundscapePreset{}, fmt.Errorf("invalid theme %q", p.Theme)
+	}
+	for _, f := range []float64{p.Density, p.Warmth, p.Pulse, p.BedLevel, p.BedTone, p.Bed2Lvl} {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return soundscapePreset{}, errors.New("preset contains non-finite numeric parameter")
+		}
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		p.Name = fallbackName
 	}
 	p.Density = clampF64(p.Density, 0, 1)
 	p.Warmth = clampF64(p.Warmth, 0, 1)
@@ -289,6 +328,7 @@ type storedAppState struct {
 	Rhythm           string                  `json:"rhythm,omitempty"`
 	AlbumBedMix      map[string]albumBedPref `json:"albumBedMix,omitempty"`
 	DailyFocusSec    map[string]int          `json:"dailyFocusSec,omitempty"`
+	SceneFocusSec    map[string]int          `json:"sceneFocusSec,omitempty"`
 	TotalSessions    int                     `json:"totalSessions,omitempty"`
 	TrialStartedUnix int64                   `json:"trialStartedUnix,omitempty"`
 	LicenseKey       string                  `json:"licenseKey,omitempty"`
@@ -316,6 +356,7 @@ func defaultAppState() storedAppState {
 		Rhythm:        "4-4-6",
 		AlbumBedMix:   map[string]albumBedPref{},
 		DailyFocusSec: map[string]int{},
+		SceneFocusSec: map[string]int{},
 	}
 }
 
@@ -379,10 +420,36 @@ func loadAppState(path string) storedAppState {
 	if loaded.DailyFocusSec != nil {
 		st.DailyFocusSec = loaded.DailyFocusSec
 	}
+	if loaded.SceneFocusSec != nil {
+		st.SceneFocusSec = loaded.SceneFocusSec
+	}
 	st.TotalSessions = max(0, loaded.TotalSessions)
 	st.TrialStartedUnix = loaded.TrialStartedUnix
 	st.LicenseKey = loaded.LicenseKey
+	if !st.hasProAccess(time.Now()) {
+		st.sanitizeForFreeTier()
+	}
 	return st
+}
+
+// sanitizeForFreeTier enforces Free entitlements on persisted preferences so
+// temporary Pro preview selections or expired licenses can never stick across restarts.
+func (st *storedAppState) sanitizeForFreeTier() {
+	if st.ActiveScene < 0 || st.ActiveScene >= 4 || soundscapes[st.ActiveScene].pro {
+		st.ActiveScene = 1 // Deep Work (Free)
+	}
+	sc := soundscapes[st.ActiveScene]
+	st.Density = sc.baseDensity
+	st.Warmth = sc.baseWarmth
+	st.Pulse = sc.basePulse
+	if bedIsPro(st.BedKind) {
+		st.BedKind = bedRain
+	}
+	st.Bed2Kind = bedOff
+	st.Bed2Level = 0
+	if themeByID(st.Theme).pro {
+		st.Theme = themeKaresansui
+	}
 }
 
 func saveAppState(path string, st storedAppState) error {
@@ -454,6 +521,9 @@ func formatFocusDuration(sec int, zh bool) string {
 }
 
 func clampF64(v, lo, hi float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return lo
+	}
 	if v < lo {
 		return lo
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -83,6 +84,76 @@ func verifyKey(pubB64, key string, now time.Time) (licensePayload, error) {
 	return p, nil
 }
 
+func readPrivateKey(privFlag, privFile string, privStdin bool, stdin io.Reader) (string, error) {
+	if strings.TrimSpace(privFlag) != "" {
+		return "", errors.New("refusing -priv CLI argument: passing raw private keys on the command line exposes secrets in process lists; use -priv-file <path> or -priv-stdin")
+	}
+	if privFile != "" && privStdin {
+		return "", errors.New("specify only one of -priv-file or -priv-stdin")
+	}
+	var raw []byte
+	var err error
+	switch {
+	case privFile != "":
+		raw, err = os.ReadFile(privFile)
+		if err != nil {
+			return "", fmt.Errorf("read private key file: %w", err)
+		}
+	case privStdin:
+		if stdin == nil {
+			return "", errors.New("stdin unavailable")
+		}
+		raw, err = io.ReadAll(io.LimitReader(stdin, 4096))
+		if err != nil {
+			return "", fmt.Errorf("read private key from stdin: %w", err)
+		}
+	default:
+		return "", errors.New("missing private key source: provide -priv-file <path> or -priv-stdin")
+	}
+	key := strings.TrimSpace(string(raw))
+	if key == "" {
+		return "", errors.New("private key input is empty")
+	}
+	return key, nil
+}
+
+func runSign(args []string, stdin io.Reader, stdout io.Writer, now time.Time) error {
+	fs := flag.NewFlagSet("sign", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	privDeprecated := fs.String("priv", "", "DISALLOWED: do not pass private keys on the command line")
+	privFile := fs.String("priv-file", "", "path to file containing base64 Ed25519 private key (mode 0600)")
+	privStdin := fs.Bool("priv-stdin", false, "read base64 Ed25519 private key from stdin")
+	tier := fs.String("tier", "pro_lifetime", "pro_annual or pro_lifetime")
+	email := fs.String("email", "", "customer email (optional)")
+	days := fs.Int("days", 0, "validity in days (0 = lifetime; defaults to 365 for pro_annual)")
+	devices := fs.Int("devices", 3, "max personal devices")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	privB64, err := readPrivateKey(*privDeprecated, *privFile, *privStdin, stdin)
+	if err != nil {
+		return err
+	}
+	var exp int64
+	if *days > 0 {
+		exp = now.Add(time.Duration(*days) * 24 * time.Hour).Unix()
+	} else if *tier == "pro_annual" {
+		exp = now.Add(365 * 24 * time.Hour).Unix()
+	}
+	key, err := signKey(privB64, licensePayload{
+		Tier:        *tier,
+		Email:       *email,
+		IssuedUnix:  now.Unix(),
+		ExpiresUnix: exp,
+		MaxDevices:  *devices,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, key)
+	return err
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -97,38 +168,26 @@ func main() {
 		}
 		fmt.Printf("PUBLIC_KEY=%s\nPRIVATE_KEY=%s\n", pub, priv)
 	case "sign":
-		fs := flag.NewFlagSet("sign", flag.ExitOnError)
-		priv := fs.String("priv", "", "base64 Ed25519 private key")
-		tier := fs.String("tier", "pro_lifetime", "pro_annual or pro_lifetime")
-		email := fs.String("email", "", "customer email (optional)")
-		days := fs.Int("days", 0, "validity in days (0 = lifetime; defaults to 365 for pro_annual)")
-		devices := fs.Int("devices", 3, "max personal devices")
-		_ = fs.Parse(os.Args[2:])
-		now := time.Now()
-		var exp int64
-		if *days > 0 {
-			exp = now.Add(time.Duration(*days) * 24 * time.Hour).Unix()
-		} else if *tier == "pro_annual" {
-			exp = now.Add(365 * 24 * time.Hour).Unix()
-		}
-		key, err := signKey(*priv, licensePayload{
-			Tier:        *tier,
-			Email:       *email,
-			IssuedUnix:  now.Unix(),
-			ExpiresUnix: exp,
-			MaxDevices:  *devices,
-		})
-		if err != nil {
+		if err := runSign(os.Args[2:], os.Stdin, os.Stdout, time.Now()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Println(key)
 	case "verify":
 		fs := flag.NewFlagSet("verify", flag.ExitOnError)
 		pub := fs.String("pub", "", "base64 Ed25519 public key")
+		pubFile := fs.String("pub-file", "", "path to file containing base64 Ed25519 public key")
 		key := fs.String("key", "", "SWELL-V1-... license key")
 		_ = fs.Parse(os.Args[2:])
-		p, err := verifyKey(*pub, *key, time.Now())
+		pubVal := strings.TrimSpace(*pub)
+		if *pubFile != "" {
+			raw, err := os.ReadFile(*pubFile)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "INVALID:", err)
+				os.Exit(1)
+			}
+			pubVal = strings.TrimSpace(string(raw))
+		}
+		p, err := verifyKey(pubVal, *key, time.Now())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "INVALID:", err)
 			os.Exit(1)
@@ -145,6 +204,6 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Usage:
   swell-keygen gen-keys
-  swell-keygen sign   -priv <b64> -tier pro_lifetime|pro_annual [-email user@example.com] [-days 365] [-devices 3]
-  swell-keygen verify -pub <b64>  -key SWELL-V1-...`)
+  swell-keygen sign   (-priv-file <path> | -priv-stdin) -tier pro_lifetime|pro_annual [-email user@example.com] [-days 365] [-devices 3]
+  swell-keygen verify (-pub <b64> | -pub-file <path>)   -key SWELL-V1-...`)
 }

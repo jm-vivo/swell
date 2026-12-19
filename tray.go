@@ -170,7 +170,10 @@ func initTrayAndShortcuts(app *playerApp) *swellTray {
 					app.win.Show()
 					app.win.Focus()
 				}
-				post(func() { app.showLicense.Set(true) })
+				post(func() {
+					app.refreshLicenseState(app.now())
+					app.showLicense.Set(true)
+				})
 			},
 		},
 		mygo.Separator(),

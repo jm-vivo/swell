@@ -84,8 +84,12 @@ JSON Payload 字段：
 # 2) 签发 1 张 1 年期 Pro 授权码（365 天，最多 3 台设备）
 ./scripts/mint-license.sh -t pro_annual -d 365 --devices 3 -e annual@example.com
 
-# 3) 使用自定义私钥路径签发（例如测试环境或挂载的加密卷）
+# 3) 使用自定义私钥 / 公钥路径签发（例如 Staging -ldflags 构建、密钥轮换或挂载的加密卷）
+#    注：scripts/mint-license.sh 通过 -priv-file 将私钥文件路径直接传入 swell-keygen 内部读取，
+#    绝不将原始私钥内容暴露在进程命令行参数中；显式设置 SWELL_PUB_KEY_FILE 或 --pub-file 时
+#    将优先于 state_store.go 执行闭环验签。
 SWELL_PRIV_KEY_FILE=/Volumes/SwellVault/ed25519_private.key \
+SWELL_PUB_KEY_FILE=/Volumes/SwellVault/ed25519_public.key \
   ./scripts/mint-license.sh -t pro_lifetime -e vip@example.com
 ```
 
@@ -187,7 +191,8 @@ SWELL_PRIV_KEY_FILE=/Volumes/SwellVault/ed25519_private.key \
   export APPLE_API_ISSUER_ID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
   ```
 
-- **方式 C：临时环境变量（Apple ID + App-Specific Password）**
+- **方式 C：临时环境变量（Apple ID + App-Specific Password，不推荐用于共享主机）**
+  > 安全提示：该方式会将密码经 `notarytool` 命令行参数传递，仅作临时排障备用；生产环境与日常发布请务必优先使用 **方式 A（Keychain Profile）** 或 **方式 B（API Key 文件）**。
   ```bash
   export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID1234)"
   export APPLE_ID="dev@swell.app"

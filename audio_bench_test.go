@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"math"
 	"math/cmplx"
 	"testing"
@@ -536,4 +537,128 @@ func BenchmarkMixerBusRead48k(b *testing.B) {
 	nsPerBlock := float64(b.Elapsed().Nanoseconds()) / float64(b.N)
 	rtBudgetNs := float64(benchFrames) / float64(synthRate) * 1e9
 	b.ReportMetric(nsPerBlock/rtBudgetNs*100.0, "cpu%")
+}
+
+// sineTestDecoder is a deterministic multi-rate stereo PCM decoder for verifying
+// M4 phase-continuous resampling, duration accuracy, and 96 kHz anti-aliasing.
+type sineTestDecoder struct {
+	rate        int
+	ch          int
+	totalFrames int64
+	pos         int64
+	freqHz      float64
+	amp         float64
+}
+
+func (d *sineTestDecoder) SampleRate() int { return d.rate }
+func (d *sineTestDecoder) Channels() int   { return d.ch }
+func (d *sineTestDecoder) Len() int64      { return d.totalFrames }
+func (d *sineTestDecoder) SetPosition(frame int64) error {
+	if frame < 0 {
+		frame = 0
+	}
+	if frame > d.totalFrames {
+		frame = d.totalFrames
+	}
+	d.pos = frame
+	return nil
+}
+func (d *sineTestDecoder) Read(buf []float32) (int, error) {
+	if d.pos >= d.totalFrames {
+		return 0, io.EOF
+	}
+	maxFrames := len(buf) / d.ch
+	rem := int(d.totalFrames - d.pos)
+	nFrames := min(maxFrames, rem)
+	for i := range nFrames {
+		t := float64(d.pos+int64(i)) / float64(d.rate)
+		v := float32(d.amp * math.Sin(2*math.Pi*d.freqHz*t))
+		if d.ch == 1 {
+			buf[i] = v
+		} else {
+			buf[i*2] = v
+			buf[i*2+1] = v
+		}
+	}
+	d.pos += int64(nFrames)
+	if d.pos >= d.totalFrames {
+		return nFrames * d.ch, io.EOF
+	}
+	return nFrames * d.ch, nil
+}
+
+func TestAudioResamplerRatesAccuracyAndAntiAliasing(t *testing.T) {
+	// 1. Duration accuracy and cross-buffer phase continuity across 44.1 / 48 / 96 kHz.
+	for _, rate := range []int{44100, 48000, 96000} {
+		const durSec = 2.0
+		dec := &sineTestDecoder{
+			rate:        rate,
+			ch:          2,
+			totalFrames: int64(float64(rate) * durSec),
+			freqHz:      440,
+			amp:         0.5,
+		}
+		rt := newResampledTrack(dec, nil, 0, false)
+		var out []float64
+		var maxStep float64
+		prev := 0.0
+		for {
+			l, r, ok := rt.readFrame()
+			if !ok {
+				break
+			}
+			if math.IsNaN(l) || math.IsInf(l, 0) || math.IsNaN(r) || math.IsInf(r, 0) {
+				t.Fatalf("rate %d emitted non-finite sample", rate)
+			}
+			if len(out) > 2000 { // after 33ms fade-in
+				if d := math.Abs(l - prev); d > maxStep {
+					maxStep = d
+				}
+			}
+			prev = l
+			out = append(out, l)
+		}
+		rt.close()
+
+		expectedOut := int(durSec * synthRate)
+		errRatio := math.Abs(float64(len(out)-expectedOut)) / float64(expectedOut)
+		if errRatio > 0.002 {
+			t.Fatalf("rate %d duration error too large: got %d frames, want ~%d (err=%.4f%%)",
+				rate, len(out), expectedOut, errRatio*100)
+		}
+		// 440 Hz @ 48 kHz with amp=0.5 has max theoretical per-sample slope = 0.5 * 2*pi*440/48000 = 0.0288.
+		// Any refill discontinuity or dropped fractional sample causes a sudden jump >> 0.06.
+		if maxStep > 0.05 {
+			t.Fatalf("rate %d resampler discontinuity detected across refills: maxStep=%.5f", rate, maxStep)
+		}
+	}
+
+	// 2. Anti-aliasing check: 96 kHz input with 32 kHz tone (above 48 kHz Nyquist of 24 kHz)
+	// must be strongly attenuated compared to a 1 kHz in-band tone.
+	measureRMS := func(freqHz float64) float64 {
+		dec := &sineTestDecoder{rate: 96000, ch: 2, totalFrames: 96000, freqHz: freqHz, amp: 0.6}
+		rt := newResampledTrack(dec, nil, 0, false)
+		defer rt.close()
+		var sumSq float64
+		var count int
+		for i := 0; i < synthRate; i++ {
+			l, _, ok := rt.readFrame()
+			if !ok {
+				break
+			}
+			if i >= 4800 { // skip fade-in & filter transient
+				sumSq += l * l
+				count++
+			}
+		}
+		return math.Sqrt(sumSq / float64(max(count, 1)))
+	}
+	inBandRMS := measureRMS(1000)
+	aliasRMS := measureRMS(32000)
+	t.Logf("96kHz->48kHz anti-aliasing | 1kHz RMS=%.4f, 32kHz alias RMS=%.4f (atten=%.1f dB)",
+		inBandRMS, aliasRMS, 20*math.Log10(max(aliasRMS, 1e-9)/max(inBandRMS, 1e-9)))
+	if !(aliasRMS < inBandRMS*0.35) {
+		t.Fatalf("expected 32 kHz ultrasonic tone attenuated during 96->48 kHz downsampling: 1k=%.4f 32k=%.4f",
+			inBandRMS, aliasRMS)
+	}
 }

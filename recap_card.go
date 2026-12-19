@@ -26,7 +26,7 @@ func (a *playerApp) exportCalmCardDialog() {
 	weekTotal, days, labels := a.weekFocusSeconds(false)
 	sessions := a.totalSessions
 	zh := a.isZH(false)
-	sc := soundscapes[min(a.activeScene.Peek(), len(soundscapes)-1)]
+	sc := a.favoriteScene(false)
 	sceneName := sceneDisplayName(sc, zh)
 	theme := themeByID(a.activeTheme.Peek())
 

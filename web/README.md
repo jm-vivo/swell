@@ -12,7 +12,7 @@ Built as zero-dependency static HTML / CSS / JavaScript following Swell's Karesa
 ## 1. Local Preview
 
 ### Option A — Direct Double-Click (`file://`)
-Open `web/index.html` directly in Safari, Chrome, Arc, or Firefox. All static imagery uses relative paths to repository assets (`../assets/garden.jpg`, `../resources/icon.png`, and `../artifacts/shots/*.png`), and all scripts degrade gracefully under `file://`.
+Open `web/index.html` directly in Safari, Chrome, Arc, or Firefox. Product screenshots live in git-tracked `web/shots/*.jpg`, shared branding assets use relative paths (`../assets/garden.jpg`, `../resources/icon.png`), and all scripts degrade gracefully under `file://`.
 
 > Tip: Append `?lang=zh` or `?lang=en` to the URL (or use the top-right `EN / 中文` pill) to preview either language and its paired `$` / `¥` pricing.
 
@@ -29,25 +29,18 @@ python3 -m http.server 8080
 
 ## 2. Deploying to Cloudflare Pages or Vercel
 
-Because `web/index.html` references repository media outside `web/` (`../assets/garden.jpg`, `../resources/icon.png`, `../artifacts/shots/*.png`), choose one of the two deployment approaches below so static hosts serve every image cleanly.
+Because `web/index.html` references two shared repository assets outside `web/` (`../assets/garden.jpg`, `../resources/icon.png`) alongside git-tracked `web/shots/*.jpg`, choose one of the two deployment approaches below so static hosts serve every image cleanly on a clean checkout.
 
 ### Approach A — Deploy from Repository Root with a Zero-Tool Staging Command (Recommended)
-Create a self-contained `dist/` bundle during the Pages/Vercel build step without duplicating binary assets in Git:
+Create a self-contained `dist/` bundle during the Pages/Vercel build step using only git-tracked files:
 
 ```bash
-mkdir -p dist/assets dist/resources dist/artifacts/shots
+mkdir -p dist/assets dist/resources dist/shots
 cp web/index.html web/styles.css web/app.js dist/
+cp web/shots/*.jpg dist/shots/
 cp assets/garden.jpg dist/assets/
 cp resources/icon.png dist/resources/
-cp artifacts/shots/s1_soundscape.png \
-   artifacts/shots/s2_sculpt_bed.png \
-   artifacts/shots/s3_local_bed.png \
-   artifacts/shots/s4_reset_breathe.png \
-   artifacts/shots/s6_license_themes.png \
-   artifacts/shots/s7_zen_mode.png \
-   artifacts/shots/recap_card.png \
-   dist/artifacts/shots/
-sed -i.bak 's|\.\./assets/|./assets/|g; s|\.\./resources/|./resources/|g; s|\.\./artifacts/shots/|./artifacts/shots/|g' dist/index.html dist/app.js
+sed -i.bak 's|\.\./assets/|./assets/|g; s|\.\./resources/|./resources/|g' dist/index.html dist/app.js
 rm -f dist/*.bak
 ```
 

@@ -1938,36 +1938,97 @@ func (b *ambientBedSynth) renderSampleWithParams(p bedParams) (float64, float64)
 // ---------- Audio Engine v2: Three-Track Master Mixer Bus ----------
 
 // resampledTrack wraps a local file's audio.Decoder (44.1/48/96 kHz, mono/stereo)
-// and streams stereo 48 kHz samples with ReplayGain and exact source position tracking.
+// and streams stereo 48 kHz samples using a phase-continuous linear resampler,
+// 2nd-order Butterworth anti-aliasing pre-filter when downsampling (srcRate > 48 kHz),
+// ReplayGain normalization, and sub-sample-accurate position tracking.
 type resampledTrack struct {
 	src       audio.Decoder
 	file      *os.File
 	srcRate   int
 	srcCh     int
 	gain      float64
-	srcBuf    []float32
-	srcFrames int
+	rawBuf    []float32
+	ringL     []float64
+	ringR     []float64
+	ringLen   int
 	srcPos    float64
-	totalRead int64
+	baseFrame int64
+	srcEOF    bool
 	eof       bool
 	fadeIn    float64
-	lastL     float32
-	lastR     float32
+
+	// Anti-aliasing 2nd-order Butterworth low-pass (active when srcRate > synthRate).
+	useAA      bool
+	aaB0, aaB1 float64
+	aaB2       float64
+	aaA1, aaA2 float64
+	aaX1L      float64
+	aaX2L      float64
+	aaY1L      float64
+	aaY2L      float64
+	aaX1R      float64
+	aaX2R      float64
+	aaY1R      float64
+	aaY2R      float64
 }
+
+const resampleChunkFrames = 2048
 
 func newResampledTrack(dec audio.Decoder, f *os.File, replayGainDB float64, hasRG bool) *resampledTrack {
 	g := 1.0
-	if hasRG {
+	if hasRG && !math.IsNaN(replayGainDB) && !math.IsInf(replayGainDB, 0) {
 		g = clampF64(math.Pow(10, replayGainDB/20.0), 0.25, 2.0)
 	}
-	return &resampledTrack{
+	sr := max(dec.SampleRate(), 8000)
+	ch := max(dec.Channels(), 1)
+	rt := &resampledTrack{
 		src:     dec,
 		file:    f,
-		srcRate: max(dec.SampleRate(), 8000),
-		srcCh:   max(dec.Channels(), 1),
+		srcRate: sr,
+		srcCh:   ch,
 		gain:    g,
-		srcBuf:  make([]float32, 4096),
+		rawBuf:  make([]float32, resampleChunkFrames*ch),
+		ringL:   make([]float64, resampleChunkFrames+1),
+		ringR:   make([]float64, resampleChunkFrames+1),
 	}
+	if sr > synthRate {
+		// 2nd-order Butterworth low-pass at ~20.5 kHz to suppress aliasing above 24 kHz Nyquist.
+		fc := min(20500.0, 0.43*float64(synthRate))
+		k := math.Tan(math.Pi * fc / float64(sr))
+		norm := 1.0 / (1.0 + math.Sqrt2*k + k*k)
+		rt.useAA = true
+		rt.aaB0 = k * k * norm
+		rt.aaB1 = 2.0 * rt.aaB0
+		rt.aaB2 = rt.aaB0
+		rt.aaA1 = 2.0 * (k*k - 1.0) * norm
+		rt.aaA2 = (1.0 - math.Sqrt2*k + k*k) * norm
+	}
+	return rt
+}
+
+func (rt *resampledTrack) resetAA() {
+	rt.aaX1L, rt.aaX2L, rt.aaY1L, rt.aaY2L = 0, 0, 0, 0
+	rt.aaX1R, rt.aaX2R, rt.aaY1R, rt.aaY2R = 0, 0, 0, 0
+}
+
+func (rt *resampledTrack) filterAA(l, r float64) (float64, float64) {
+	if math.IsNaN(l) || math.IsInf(l, 0) {
+		l = 0
+	}
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		r = 0
+	}
+	if !rt.useAA {
+		return l, r
+	}
+	yL := rt.aaB0*l + rt.aaB1*rt.aaX1L + rt.aaB2*rt.aaX2L - rt.aaA1*rt.aaY1L - rt.aaA2*rt.aaY2L
+	rt.aaX2L, rt.aaX1L = rt.aaX1L, l
+	rt.aaY2L, rt.aaY1L = rt.aaY1L, yL
+
+	yR := rt.aaB0*r + rt.aaB1*rt.aaX1R + rt.aaB2*rt.aaX2R - rt.aaA1*rt.aaY1R - rt.aaA2*rt.aaY2R
+	rt.aaX2R, rt.aaX1R = rt.aaX1R, r
+	rt.aaY2R, rt.aaY1R = rt.aaY1R, yR
+	return yL, yR
 }
 
 func (rt *resampledTrack) close() {
@@ -1986,70 +2047,111 @@ func (rt *resampledTrack) seek(d time.Duration) {
 		target = ln
 	}
 	_ = rt.src.SetPosition(target)
-	rt.srcFrames = 0
+	rt.ringLen = 0
 	rt.srcPos = 0
-	rt.totalRead = target
+	rt.baseFrame = target
+	rt.srcEOF = false
 	rt.eof = false
 	rt.fadeIn = 0
+	rt.resetAA()
 }
 
 func (rt *resampledTrack) position() time.Duration {
 	if rt.srcRate <= 0 {
 		return 0
 	}
-	return time.Duration(float64(rt.totalRead) / float64(rt.srcRate) * float64(time.Second))
+	exactFrame := float64(rt.baseFrame) + rt.srcPos
+	if exactFrame < 0 {
+		exactFrame = 0
+	}
+	return time.Duration(exactFrame / float64(rt.srcRate) * float64(time.Second))
 }
 
 func (rt *resampledTrack) fillSrc() bool {
-	if rt.eof {
+	if rt.srcEOF {
 		return false
 	}
-	n, err := rt.src.Read(rt.srcBuf)
-	rt.srcFrames = n / rt.srcCh
-	rt.srcPos = 0
-	if err == io.EOF && rt.srcFrames == 0 {
-		rt.eof = true
-		return false
+	keep := 0
+	if rt.ringLen > 0 {
+		// Preserve the final sample as overlap frame 0 so fractional phase and linear
+		// interpolation remain 100% continuous across source buffer refills.
+		rt.ringL[0] = rt.ringL[rt.ringLen-1]
+		rt.ringR[0] = rt.ringR[rt.ringLen-1]
+		shift := rt.ringLen - 1
+		rt.srcPos -= float64(shift)
+		rt.baseFrame += int64(shift)
+		keep = 1
 	}
-	if err != nil && err != io.EOF && rt.srcFrames == 0 {
-		rt.eof = true
-		return false
+
+	n, err := rt.src.Read(rt.rawBuf)
+	frames := n / rt.srcCh
+	for i := range frames {
+		var l0, r0 float64
+		if rt.srcCh == 1 {
+			l0 = float64(rt.rawBuf[i])
+			r0 = l0
+		} else {
+			base := i * rt.srcCh
+			l0 = float64(rt.rawBuf[base])
+			r0 = float64(rt.rawBuf[base+1])
+		}
+		l0, r0 = rt.filterAA(l0, r0)
+		rt.ringL[keep+i] = l0
+		rt.ringR[keep+i] = r0
 	}
-	return rt.srcFrames > 0
+	rt.ringLen = keep + frames
+	if err != nil {
+		if err == io.EOF || frames == 0 {
+			rt.srcEOF = true
+		}
+	}
+	return frames > 0
 }
 
 func (rt *resampledTrack) readFrame() (float64, float64, bool) {
 	if rt.eof {
 		return 0, 0, false
 	}
-	if rt.srcFrames == 0 || int(rt.srcPos) >= rt.srcFrames {
+	if rt.ringLen == 0 {
 		if !rt.fillSrc() {
+			rt.eof = true
 			return 0, 0, false
 		}
 	}
-	idx := int(rt.srcPos)
-	var l0, r0 float32
-	if rt.srcCh == 1 {
-		l0 = rt.srcBuf[idx]
-		r0 = l0
-	} else {
-		base := idx * rt.srcCh
-		l0 = rt.srcBuf[base]
-		r0 = rt.srcBuf[base+1]
+	for int(rt.srcPos)+1 >= rt.ringLen && !rt.srcEOF {
+		if !rt.fillSrc() {
+			break
+		}
 	}
 
-	step := float64(rt.srcRate) / float64(synthRate)
-	prevIdx := idx
-	rt.srcPos += step
-	adv := int(rt.srcPos) - prevIdx
-	if adv > 0 {
-		rt.totalRead += int64(adv)
+	idx := int(rt.srcPos)
+	if idx < 0 {
+		idx = 0
 	}
+	if idx >= rt.ringLen {
+		rt.eof = true
+		return 0, 0, false
+	}
+
+	var l0, r0 float64
+	if idx+1 < rt.ringLen {
+		frac := rt.srcPos - float64(idx)
+		l0 = rt.ringL[idx] + (rt.ringL[idx+1]-rt.ringL[idx])*frac
+		r0 = rt.ringR[idx] + (rt.ringR[idx+1]-rt.ringR[idx])*frac
+	} else {
+		l0 = rt.ringL[idx]
+		r0 = rt.ringR[idx]
+	}
+
+	rt.srcPos += float64(rt.srcRate) / float64(synthRate)
+	if rt.srcEOF && int(rt.srcPos) >= rt.ringLen {
+		rt.eof = true
+	}
+
 	if rt.fadeIn < 1.0 {
 		rt.fadeIn = min(1.0, rt.fadeIn+1.0/1600.0) // ~33ms click-free fade in
 	}
-	rt.lastL, rt.lastR = l0, r0
-	return float64(l0) * rt.gain * rt.fadeIn, float64(r0) * rt.gain * rt.fadeIn, true
+	return l0 * rt.gain * rt.fadeIn, r0 * rt.gain * rt.fadeIn, true
 }
 
 // mixerBusDecoder is Swell Audio Engine v2's unified three-track stereo 48 kHz
@@ -2061,10 +2163,11 @@ type mixerBusDecoder struct {
 	mu           sync.Mutex
 	mode         coreMode
 	local        *resampledTrack
-	onLocalEnd   func()
+	onLocalEnd   func(epoch uint64)
 	soundGain    float64
 	localGain    float64
 	localEndedCB bool
+	localEpoch   uint64
 }
 
 func newMixerBusDecoder(sc *endlessSoundscape, bed *ambientBedSynth, mode coreMode) *mixerBusDecoder {
@@ -2092,9 +2195,11 @@ func (m *mixerBusDecoder) SetMode(mode coreMode) {
 	m.mu.Unlock()
 }
 
-func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func()) {
+func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func(epoch uint64)) uint64 {
 	m.mu.Lock()
 	old := m.local
+	m.localEpoch++
+	epoch := m.localEpoch
 	m.local = rt
 	m.onLocalEnd = onEnd
 	m.localEndedCB = false
@@ -2102,15 +2207,26 @@ func (m *mixerBusDecoder) SetLocalTrack(rt *resampledTrack, onEnd func()) {
 	if old != nil {
 		old.close()
 	}
+	return epoch
 }
 
 func (m *mixerBusDecoder) SeekLocal(d time.Duration) {
 	m.mu.Lock()
 	if m.local != nil {
+		m.localEpoch++
 		m.local.seek(d)
 		m.localEndedCB = false
 	}
 	m.mu.Unlock()
+}
+
+func (m *mixerBusDecoder) LocalEOFState() (epoch uint64, atEOF bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.local == nil {
+		return m.localEpoch, false
+	}
+	return m.localEpoch, m.local.eof
 }
 
 func (m *mixerBusDecoder) LocalPosition() time.Duration {
@@ -2125,7 +2241,10 @@ func (m *mixerBusDecoder) LocalPosition() time.Duration {
 func (m *mixerBusDecoder) Close() {
 	m.mu.Lock()
 	old := m.local
+	m.localEpoch++
 	m.local = nil
+	m.onLocalEnd = nil
+	m.localEndedCB = false
 	m.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -2134,7 +2253,8 @@ func (m *mixerBusDecoder) Close() {
 
 func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 	frames := len(buf) / 2
-	var fireEnd func()
+	var fireEnd func(uint64)
+	var fireEpoch uint64
 
 	m.mu.Lock()
 	mode := m.mode
@@ -2182,9 +2302,16 @@ func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 				} else if !m.localEndedCB && m.onLocalEnd != nil {
 					m.localEndedCB = true
 					fireEnd = m.onLocalEnd
+					fireEpoch = m.localEpoch
 				}
 			}
 
+			if math.IsNaN(sumL) || math.IsInf(sumL, 0) {
+				sumL = 0
+			}
+			if math.IsNaN(sumR) || math.IsInf(sumR, 0) {
+				sumR = 0
+			}
 			// Master soft-clip limiter for silky headroom across all 3 tracks (strictly <= 0.78).
 			buf[i*2] = float32(fastTanh(sumL*1.28) * 0.78)
 			buf[i*2+1] = float32(fastTanh(sumR*1.28) * 0.78)
@@ -2193,7 +2320,8 @@ func (m *mixerBusDecoder) Read(buf []float32) (int, error) {
 	m.mu.Unlock()
 
 	if fireEnd != nil {
-		go fireEnd()
+		ep := fireEpoch
+		go fireEnd(ep)
 	}
 	return frames * 2, nil
 }

@@ -115,15 +115,23 @@ func defaultLibraryPath() string {
 }
 
 // cleanupLegacyITunesCache removes any leftover iTunes preview files cached by
-// pre-commercial prototype builds so zero third-party preview audio remains on disk.
+// pre-commercial prototype builds in both the user cache directory and the
+// temporary-directory fallback so zero third-party preview audio remains on disk.
 func cleanupLegacyITunesCache() {
-	cacheDir, err := os.UserCacheDir()
-	if err != nil || cacheDir == "" {
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		cleanupLegacyITunesDir(filepath.Join(cacheDir, "Swell", "itunes"))
+	}
+	if tmpDir := os.TempDir(); tmpDir != "" {
+		cleanupLegacyITunesDir(filepath.Join(tmpDir, "swell-itunes"))
+	}
+}
+
+func cleanupLegacyITunesDir(dir string) {
+	if dir == "" {
 		return
 	}
-	legacy := filepath.Join(cacheDir, "Swell", "itunes")
-	if _, statErr := os.Stat(legacy); statErr == nil {
-		_ = os.RemoveAll(legacy)
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		_ = os.RemoveAll(dir)
 	}
 }
 

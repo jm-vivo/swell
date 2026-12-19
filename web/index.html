@@ -116,7 +116,7 @@
             <img
               class="showcase-img"
               id="showcase-img"
-              src="../artifacts/shots/s1_soundscape.png"
+              src="./shots/s1_soundscape.jpg"
               alt="Swell S1 Endless Procedural Soundscape on Metal GPU"
               width="1280"
               height="800"
@@ -286,16 +286,25 @@
                 <button type="button" class="copy-mini" data-copy-target="preset-code" data-i18n="common.copy">Copy</button>
               </div>
               <pre id="preset-code"><code>{
-  "scene": "deep_work",
-  "sculpt": { "density": 38, "warmth": 72, "pulse": 45 },
-  "bed": { "primary": "rain", "level": 22, "tone": 65, "secondary": "ember", "level2": 14 }
+  "version": 1,
+  "name": "Night Code",
+  "sceneId": "deep_work",
+  "density": 0.38,
+  "warmth": 0.72,
+  "pulse": 0.45,
+  "bedKind": "rain",
+  "bedLevel": 0.22,
+  "bedTone": 0.65,
+  "bed2Kind": "ember",
+  "bed2Level": 0.14,
+  "theme": "karesansui"
 }</code></pre>
             </div>
           </div>
 
           <div class="feature-visual">
             <figure class="shot-frame">
-              <img src="../artifacts/shots/s2_sculpt_bed.png" alt="Swell S2 3D Sculpt and Dual-Layer Ambient Bed interface" width="1280" height="800" loading="lazy">
+              <img src="./shots/s2_sculpt_bed.jpg" alt="Swell S2 3D Sculpt and Dual-Layer Ambient Bed interface" width="1280" height="800" loading="lazy">
               <figcaption data-i18n="mode1.caption">Real Metal capture · S2 Inline 3D Sculpt, Dual-Layer Ambient Bed &amp; saved .swellpreset recipes</figcaption>
             </figure>
           </div>
@@ -321,7 +330,7 @@
 
           <div class="feature-visual">
             <figure class="shot-frame">
-              <img src="../artifacts/shots/s3_local_bed.png" alt="Swell S3 Local Lossless FLAC playback layered with continuous Rain ambient bed" width="1280" height="800" loading="lazy">
+              <img src="./shots/s3_local_bed.jpg" alt="Swell S3 Local Lossless FLAC playback layered with continuous Rain ambient bed" width="1280" height="800" loading="lazy">
               <figcaption data-i18n="mode2.caption">Real Metal capture · S3 24-bit/96 kHz FLAC with continuous 22% Rain overlay, ReplayGain &amp; Album Mix pin</figcaption>
             </figure>
           </div>
@@ -426,10 +435,10 @@
           </div>
           <div class="ritual-visuals">
             <figure class="mini-shot mini-shot-portrait">
-              <img src="../artifacts/shots/recap_card.png" alt="Swell 4:5 GPU-rendered watermark-free Calm Recap Card" width="1080" height="1350" loading="lazy">
+              <img src="./shots/recap_card.jpg" alt="Swell 4:5 GPU-rendered watermark-free Calm Recap Card" width="1080" height="1350" loading="lazy">
             </figure>
             <figure class="mini-shot mini-shot-landscape">
-              <img src="../artifacts/shots/s4_reset_breathe.png" alt="Swell S4 Reset Breathe concentric liquid glass ripple sanctuary" width="1280" height="800" loading="lazy">
+              <img src="./shots/s4_reset_breathe.jpg" alt="Swell S4 Reset Breathe concentric liquid glass ripple sanctuary" width="1280" height="800" loading="lazy">
             </figure>
           </div>
         </div>
@@ -574,7 +583,7 @@
         <!-- Real In-App Licensing & Material Themes Proof -->
         <div class="license-proof glass-panel">
           <div class="license-proof-visual">
-            <img src="../artifacts/shots/s6_license_themes.png" alt="Swell S6 in-app zero-dark-pattern licensing overlay and 4 live GPU material themes" width="1280" height="800" loading="lazy">
+            <img src="./shots/s6_license_themes.jpg" alt="Swell S6 in-app zero-dark-pattern licensing overlay and 4 live GPU material themes" width="1280" height="800" loading="lazy">
           </div>
           <div class="license-proof-copy">
             <span class="wf-tag" data-i18n="pricing.proof.tag">IN-APP REALITY · S6 OVERLAY</span>
@@ -623,7 +632,6 @@
               <input
                 type="email"
                 id="eb-email"
-                name="email"
                 required
                 autocomplete="email"
                 placeholder="you@studio.dev"
@@ -635,7 +643,7 @@
             <div class="field-row">
               <div class="field-group">
                 <label for="eb-os" data-i18n="eb.osLabel">Primary desktop OS</label>
-                <select id="eb-os" name="os">
+                <select id="eb-os">
                   <option value="macos">macOS (Apple Silicon / Intel)</option>
                   <option value="windows">Windows 11 / 10</option>
                   <option value="linux">Linux</option>
@@ -644,7 +652,7 @@
 
               <div class="field-group">
                 <label for="eb-plan" data-i18n="eb.planLabel">Preferred option</label>
-                <select id="eb-plan" name="plan">
+                <select id="eb-plan">
                   <option value="pro_lifetime_v1" data-i18n="eb.optLifetime">Pro Lifetime v1 (Early Bird $49 / ¥98)</option>
                   <option value="pro_annual" data-i18n="eb.optAnnual">Pro Annual (Early Bird $29/yr / ¥68/yr)</option>
                   <option value="free_beta" data-i18n="eb.optFree">Free Forever &amp; Release Notes</option>
@@ -657,16 +665,21 @@
               <input
                 type="text"
                 id="eb-note"
-                name="note"
                 maxlength="160"
                 placeholder="e.g., FLAC classical library + Rain overlay beside Cursor"
                 data-i18n-placeholder="eb.notePlaceholder"
               >
             </div>
 
-            <button type="submit" class="btn btn-amber btn-block btn-lg" data-i18n="eb.submit">
+            <button type="submit" id="eb-submit" class="btn btn-amber btn-block btn-lg" disabled data-i18n="eb.submit">
               Reserve Early Bird Spot
             </button>
+
+            <noscript>
+              <p class="eb-privacy">
+                JavaScript is required to save this local-only Early Bird reservation in your browser; submission stays disabled without JavaScript so your details are never sent in a URL.
+              </p>
+            </noscript>
 
             <p class="eb-privacy" data-i18n="eb.privacy">
               Privacy note: This static preview validates and saves your reservation locally in your browser (localStorage) without sending external network requests. Connect your form endpoint or Paddle live IDs before public launch.

@@ -7,7 +7,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PRIV_KEY_FILE="${SWELL_PRIV_KEY_FILE:-${HOME}/.config/swell-release/ed25519_private.key}"
-PUB_KEY_FILE="${SWELL_PUB_KEY_FILE:-${HOME}/.config/swell-release/ed25519_public.key}"
+PUB_KEY_EXPLICIT=0
+if [ -n "${SWELL_PUB_KEY_FILE:-}" ]; then
+  PUB_KEY_FILE="$SWELL_PUB_KEY_FILE"
+  PUB_KEY_EXPLICIT=1
+else
+  PUB_KEY_FILE="${HOME}/.config/swell-release/ed25519_public.key"
+fi
 
 COUNT=1
 TIER="pro_lifetime"
@@ -34,6 +40,7 @@ Options:
       --devices <N>        Max personal devices (default: 3)
   -b, --batch <label>      Batch tag for reseller CSV tracking (e.g. sspai-202612)
   -o, --out <file>         Write output to file instead of stdout (recommend path outside repo)
+      --pub-file <file>    Explicit base64 Ed25519 public key file for verification (overrides state_store.go)
       --csv                Force CSV output even when -n 1
       --no-verify          Skip post-mint public-key verification
   -h, --help               Show this help message
@@ -41,8 +48,8 @@ Options:
 Environment:
   SWELL_PRIV_KEY_FILE      Path to base64 Ed25519 private key file
                            (default: ~/.config/swell-release/ed25519_private.key)
-  SWELL_PUB_KEY_FILE       Optional path to base64 Ed25519 public key file for verification
-                           (falls back to licenseVerifyPubKeyB64 in state_store.go)
+  SWELL_PUB_KEY_FILE       Explicit path to base64 Ed25519 public key file for verification
+                           (takes precedence over licenseVerifyPubKeyB64 in state_store.go when set)
 
 Examples:
   # Single lifetime key for a direct/Paddle buyer
@@ -84,6 +91,11 @@ while [ $# -gt 0 ]; do
       ;;
     -o|--out)
       OUT_FILE="${2:-}"
+      shift 2
+      ;;
+    --pub-file)
+      PUB_KEY_FILE="${2:-}"
+      PUB_KEY_EXPLICIT=1
       shift 2
       ;;
     --csv)
@@ -144,28 +156,42 @@ if [ -n "$PRIV_PERM" ] && [ "$PRIV_PERM" != "600" ] && [ "$PRIV_PERM" != "400" ]
   echo "WARN: Private key file $PRIV_KEY_FILE has permissions $PRIV_PERM (recommended: 600)." >&2
 fi
 
-# Read private key into memory without printing it.
-PRIV_KEY_B64="$(tr -d ' \t\r\n' < "$PRIV_KEY_FILE")"
-if [ -z "$PRIV_KEY_B64" ]; then
+if [ ! -s "$PRIV_KEY_FILE" ]; then
   echo "ERROR: Private key file is empty: $PRIV_KEY_FILE" >&2
   exit 1
 fi
 
-# Resolve public key for verification (prefer state_store.go so minted keys match shipped builds).
-STATE_STORE_PUB="$(sed -n 's/^var licenseVerifyPubKeyB64 = "\([^"]*\)"/\1/p' "${REPO_ROOT}/state_store.go" | head -n 1)"
+# Resolve public key for verification:
+# Explicit --pub-file or SWELL_PUB_KEY_FILE takes highest priority (supporting staging / -ldflags / key rotation);
+# otherwise default to state_store.go's embedded licenseVerifyPubKeyB64, falling back to ~/.config/swell-release/ed25519_public.key.
 PUB_KEY_B64=""
 PUB_SOURCE=""
-if [ -n "$STATE_STORE_PUB" ]; then
-  PUB_KEY_B64="$STATE_STORE_PUB"
-  PUB_SOURCE="state_store.go"
-elif [ -f "$PUB_KEY_FILE" ]; then
-  PUB_KEY_B64="$(tr -d ' \t\r\n' < "$PUB_KEY_FILE")"
-  PUB_SOURCE="$PUB_KEY_FILE"
-fi
-
-if [ "$VERIFY" -eq 1 ] && [ -z "$PUB_KEY_B64" ]; then
-  echo "ERROR: Cannot verify keys because neither state_store.go nor $PUB_KEY_FILE provided a public key." >&2
-  exit 1
+if [ "$VERIFY" -eq 1 ]; then
+  if [ "$PUB_KEY_EXPLICIT" -eq 1 ]; then
+    if [ ! -f "$PUB_KEY_FILE" ]; then
+      echo "ERROR: Explicitly specified public key file not found: $PUB_KEY_FILE" >&2
+      exit 1
+    fi
+    PUB_KEY_B64="$(tr -d ' \t\r\n' < "$PUB_KEY_FILE")"
+    if [ -z "$PUB_KEY_B64" ]; then
+      echo "ERROR: Explicitly specified public key file is empty: $PUB_KEY_FILE" >&2
+      exit 1
+    fi
+    PUB_SOURCE="$PUB_KEY_FILE"
+  else
+    STATE_STORE_PUB="$(sed -n 's/^var licenseVerifyPubKeyB64 = "\([^"]*\)"/\1/p' "${REPO_ROOT}/state_store.go" | head -n 1)"
+    if [ -n "$STATE_STORE_PUB" ]; then
+      PUB_KEY_B64="$STATE_STORE_PUB"
+      PUB_SOURCE="state_store.go"
+    elif [ -f "$PUB_KEY_FILE" ]; then
+      PUB_KEY_B64="$(tr -d ' \t\r\n' < "$PUB_KEY_FILE")"
+      PUB_SOURCE="$PUB_KEY_FILE"
+    fi
+  fi
+  if [ -z "$PUB_KEY_B64" ]; then
+    echo "ERROR: Cannot verify keys because neither state_store.go nor $PUB_KEY_FILE provided a public key." >&2
+    exit 1
+  fi
 fi
 
 # Warn if writing exported batch codes inside the git repository.
@@ -243,7 +269,7 @@ while [ "$i" -le "$COUNT" ]; do
     fi
   fi
 
-  SIGN_ARGS=(-priv "$PRIV_KEY_B64" -tier "$TIER" -days "$DAYS" -devices "$DEVICES")
+  SIGN_ARGS=(-priv-file "$PRIV_KEY_FILE" -tier "$TIER" -days "$DAYS" -devices "$DEVICES")
   if [ -n "$ROW_EMAIL" ]; then
     SIGN_ARGS+=(-email "$ROW_EMAIL")
   fi
@@ -279,13 +305,19 @@ if [ "$UNIQUE_COUNT" -ne "$COUNT" ]; then
   exit 1
 fi
 
+if [ "$VERIFY" -eq 1 ]; then
+  VERIFY_NOTE="verified via ${PUB_SOURCE}"
+else
+  VERIFY_NOTE="verification skipped via --no-verify"
+fi
+
 if [ -n "$OUT_FILE" ]; then
   mkdir -p "$(dirname "$OUT_FILE")"
   umask 077
   cp "$OUTPUT_TMP" "$OUT_FILE"
   chmod 600 "$OUT_FILE"
-  echo "Minted ${COUNT} unique ${TIER} license key(s) -> ${OUT_FILE} (mode 600, verified via ${PUB_SOURCE:-disabled})." >&2
+  echo "Minted ${COUNT} unique ${TIER} license key(s) -> ${OUT_FILE} (mode 600, ${VERIFY_NOTE})." >&2
 else
   cat "$OUTPUT_TMP"
-  echo "Minted ${COUNT} unique ${TIER} license key(s) (verified via ${PUB_SOURCE:-disabled})." >&2
+  echo "Minted ${COUNT} unique ${TIER} license key(s) (${VERIFY_NOTE})." >&2
 fi

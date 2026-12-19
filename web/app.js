@@ -617,7 +617,7 @@
   var SHOTS = [
     {
       id: "s1",
-      src: "../artifacts/shots/s1_soundscape.png",
+      src: "./shots/s1_soundscape.jpg",
       width: 1280,
       height: 800,
       aspect: "landscape",
@@ -636,7 +636,7 @@
     },
     {
       id: "s2",
-      src: "../artifacts/shots/s2_sculpt_bed.png",
+      src: "./shots/s2_sculpt_bed.jpg",
       width: 1280,
       height: 800,
       aspect: "landscape",
@@ -655,7 +655,7 @@
     },
     {
       id: "s3",
-      src: "../artifacts/shots/s3_local_bed.png",
+      src: "./shots/s3_local_bed.jpg",
       width: 1280,
       height: 800,
       aspect: "landscape",
@@ -674,7 +674,7 @@
     },
     {
       id: "s4",
-      src: "../artifacts/shots/s4_reset_breathe.png",
+      src: "./shots/s4_reset_breathe.jpg",
       width: 1280,
       height: 800,
       aspect: "landscape",
@@ -693,7 +693,7 @@
     },
     {
       id: "s7",
-      src: "../artifacts/shots/s7_zen_mode.png",
+      src: "./shots/s7_zen_mode.jpg",
       width: 1280,
       height: 800,
       aspect: "landscape",
@@ -712,7 +712,7 @@
     },
     {
       id: "recap",
-      src: "../artifacts/shots/recap_card.png",
+      src: "./shots/recap_card.jpg",
       width: 1080,
       height: 1350,
       aspect: "portrait",
@@ -1561,6 +1561,7 @@
     var osSelect = document.getElementById("eb-os");
     var planSelect = document.getElementById("eb-plan");
     var noteInput = document.getElementById("eb-note");
+    var submitBtn = document.getElementById("eb-submit");
     var copyBtn = document.getElementById("eb-copy-receipt");
     var clearBtn = document.getElementById("eb-clear-receipt");
 
@@ -1605,6 +1606,10 @@
       safeStorageSet(RESERVATION_KEY, JSON.stringify(record));
       renderReservationStatus(record);
     });
+
+    if (submitBtn) {
+      submitBtn.disabled = false;
+    }
 
     if (copyBtn) {
       copyBtn.addEventListener("click", function () {

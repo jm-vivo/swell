@@ -1,9 +1,12 @@
 package main
 
 import (
+	"log"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -23,7 +26,9 @@ func initAutomation(app *playerApp) {
 		}
 	}
 
-	_ = mygo.App.RegisterURLScheme("swell")
+	if err := mygo.App.RegisterURLScheme("swell"); err != nil {
+		log.Printf("swell: register url scheme failed: %v", err)
+	}
 	mygo.App.OnOpenURL(func(raw string) {
 		post(func() {
 			app.handleDeepLink(raw)
@@ -44,6 +49,16 @@ func initAutomation(app *playerApp) {
 				app.pause()
 			}
 			app.persistState()
+		})
+	})
+	mygo.Power.OnResume(func() {
+		post(func() {
+			app.refreshLicenseState(time.Now())
+		})
+	})
+	mygo.Power.OnUnlockScreen(func() {
+		post(func() {
+			app.refreshLicenseState(time.Now())
 		})
 	})
 }
@@ -79,7 +94,7 @@ func (a *playerApp) handleDeepLink(raw string) bool {
 			}
 		}
 		if lv := q.Get("level"); lv != "" {
-			if pct, err := strconv.ParseFloat(lv, 64); err == nil {
+			if pct, err := strconv.ParseFloat(lv, 64); err == nil && !math.IsNaN(pct) && !math.IsInf(pct, 0) {
 				if pct > 1 {
 					pct /= 100.0
 				}
@@ -92,7 +107,7 @@ func (a *playerApp) handleDeepLink(raw string) bool {
 			}
 		}
 		if lv2 := q.Get("level2"); lv2 != "" {
-			if pct, err := strconv.ParseFloat(lv2, 64); err == nil {
+			if pct, err := strconv.ParseFloat(lv2, 64); err == nil && !math.IsNaN(pct) && !math.IsInf(pct, 0) {
 				if pct > 1 {
 					pct /= 100.0
 				}

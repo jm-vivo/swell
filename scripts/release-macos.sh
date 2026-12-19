@@ -213,7 +213,12 @@ if [ ! -d "$APP_PATH" ]; then
   echo "ERROR: Expected app bundle not found at ${APP_PATH}" >&2
   exit 1
 fi
-echo "Built app bundle: ${APP_PATH}"
+INFO_PLIST="${APP_PATH}/Contents/Info.plist"
+if ! plutil -p "$INFO_PLIST" | grep -Fq '"swell"'; then
+  echo "ERROR: Built Info.plist is missing required swell:// URL scheme (CFBundleURLTypes)!" >&2
+  exit 1
+fi
+echo "Built app bundle: ${APP_PATH} (CFBundleURLTypes swell:// verified)"
 if [ -n "$DMG_PATH" ]; then
   echo "Built disk image: ${DMG_PATH}"
 fi
@@ -291,6 +296,7 @@ if [ "$SIGNING_ENABLED" -eq 1 ]; then
         NOTARY_AUTH_ARGS=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
         ;;
       appleid)
+        log_warn "APPLE_APP_PASSWORD passes credentials in notarytool argv; prefer APPLE_NOTARY_PROFILE (Keychain profile) or App Store Connect API Key."
         NOTARY_AUTH_ARGS=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
         ;;
     esac

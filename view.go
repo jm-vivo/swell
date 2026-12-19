@@ -616,21 +616,26 @@ func (a *playerApp) view() {
 								return fmt.Sprintf("Previewing %s · %s left", feat, rem)
 							}).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colWhite92), s.FontFeatures("tnum"))
 							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-								ui.Box().
-									Role(ui.RoleButton).
-									Label("Start 7-Day Trial").
-									Focusable().
-									Style(stPillBase, s.Padding(3, 9)).
-									OnClick(func() { a.startSevenDayTrial() }).
-									Children(func() {
-										ui.Text(func() string { return a.tr(true).btnStartTrial }).Style(s.FontSize(9.5), s.FontWeight(s.Medium))
-									})
+								ui.Show(func() bool { return a.trialEligible.Get() }, func() {
+									ui.Box().
+										Role(ui.RoleButton).
+										Label("Start 7-Day Trial").
+										Focusable().
+										Style(stPillBase, s.Padding(3, 9)).
+										OnClick(func() { a.startSevenDayTrial() }).
+										Children(func() {
+											ui.Text(func() string { return a.tr(true).btnStartTrial }).Style(s.FontSize(9.5), s.FontWeight(s.Medium))
+										})
+								})
 								ui.Box().
 									Role(ui.RoleButton).
 									Label("Unlock Pro").
 									Focusable().
 									Style(stAmberCTA).
-									OnClick(func() { a.showLicense.Set(true) }).
+									OnClick(func() {
+										a.refreshLicenseState(a.now())
+										a.showLicense.Set(true)
+									}).
 									Children(func() {
 										ui.Text(func() string { return a.tr(true).btnUnlockPro }).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(colPlayGlyph))
 									})
@@ -1003,7 +1008,13 @@ func (a *playerApp) buildRightColumn() {
 							}
 							return stIconPill
 						})).
-						OnClick(func() { a.showLicense.Set(!a.showLicense.Peek()) }).
+						OnClick(func() {
+							next := !a.showLicense.Peek()
+							if next {
+								a.refreshLicenseState(a.now())
+							}
+							a.showLicense.Set(next)
+						}).
 						Children(func() {
 							ui.Icon(iconSpark).Style(s.Width(12), s.Height(12))
 						})
@@ -1987,6 +1998,7 @@ func (a *playerApp) buildLicenseOverlay() {
 		).Children(func() {
 			ui.Text(func() string {
 				tier := a.licenseTierSig.Get()
+				eligible := a.trialEligible.Get()
 				if tier == tierTrial {
 					d := a.trialDaysLeft.Get()
 					if a.isZH(true) {
@@ -1994,9 +2006,15 @@ func (a *playerApp) buildLicenseOverlay() {
 					}
 					return fmt.Sprintf("7-day no-card Pro trial active · %d days remaining", d)
 				}
+				if tier == tierFree && !eligible {
+					if a.isZH(true) {
+						return "7 天免绑卡 Pro 体验已使用 · 免费版仍可永久不限时长使用"
+					}
+					return "7-day Pro trial already used · Free Forever remains unlimited"
+				}
 				return a.tr(true).licTrialCopy
 			}).Style(s.Grow(1), s.FontSize(10.5), s.TextColor(colWhite92))
-			ui.Show(func() bool { return a.licenseTierSig.Get() == tierFree }, func() {
+			ui.Show(func() bool { return a.trialEligible.Get() }, func() {
 				ui.Box().
 					Role(ui.RoleButton).
 					Label("Start 7-day trial button").
