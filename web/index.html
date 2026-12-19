@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Swell — Native Liquid-Glass Focus Soundscape for Deep Desktop Work</title>
+  <meta name="description" content="Swell is a pure-Go native liquid-glass focus soundscape and lossless local music workbench. 0% idle GPU, 8.4 MB DMG, 100% offline deterministic DSP, and zero dark patterns.">
+  <meta name="theme-color" content="#070707">
+  <link rel="icon" type="image/png" href="../resources/icon.png">
+  <link rel="apple-touch-icon" href="../resources/icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content" data-i18n="a11y.skip">Skip to content</a>
+
+  <!-- Top Minimal Floating Navigation -->
+  <header class="site-nav-wrap" id="site-header">
+    <nav class="site-nav" aria-label="Primary">
+      <a class="brand" href="#hero" aria-label="Swell Home">
+        <img class="brand-icon" src="../resources/icon.png" alt="Swell icon" width="28" height="28">
+        <span class="brand-name">Swell</span>
+      </a>
+
+      <ul class="nav-links" id="nav-links">
+        <li><a href="#workflows" data-i18n="nav.features">Features</a></li>
+        <li><a href="#native-craft" data-i18n="nav.craft">Audio &amp; Craft</a></li>
+        <li><a href="#pricing" data-i18n="nav.pricing">Pricing</a></li>
+        <li><a href="#shortcuts" data-i18n="nav.shortcuts">Shortcuts</a></li>
+      </ul>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language and currency switcher">
+          <button type="button" class="lang-btn is-active" data-set-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="false">中文</button>
+        </div>
+        <a class="btn btn-ghost btn-sm nav-hide-sm" href="#early-bird" data-i18n="nav.earlyBird">Join Early Bird</a>
+        <button type="button" class="btn btn-amber btn-sm" data-open-download data-i18n="nav.download">Download DMG (8.4 MB)</button>
+        <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Toggle navigation">
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Compact Mobile Drawer -->
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <a href="#workflows" data-i18n="nav.features">Features</a>
+      <a href="#native-craft" data-i18n="nav.craft">Audio &amp; Craft</a>
+      <a href="#pricing" data-i18n="nav.pricing">Pricing</a>
+      <a href="#shortcuts" data-i18n="nav.shortcuts">Shortcuts</a>
+      <a href="#early-bird" data-i18n="nav.earlyBird">Join Early Bird</a>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- Hero First Screen: Karesansui Backdrop + Real-Time Physical Ripple Canvas -->
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+      <div class="hero-backdrop" aria-hidden="true">
+        <img class="hero-garden" src="../assets/garden.jpg" alt="" width="1920" height="1200">
+        <div class="hero-vignette"></div>
+        <canvas class="ripple-canvas" id="ripple-canvas"></canvas>
+      </div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <span class="fft-mini" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </span>
+            <span data-i18n="hero.eyebrow">PURE GO NATIVE · MACOS · WINDOWS · LINUX</span>
+          </div>
+
+          <h1 class="hero-title" id="hero-title" data-i18n="hero.slogan">
+            The native liquid-glass focus soundscape for deep desktop work.
+          </h1>
+
+          <p class="hero-subtitle" data-i18n="hero.subtitle">
+            Endless deterministic DSP soundscapes that evolve calmly for hours—and layer seamlessly underneath your lossless local FLAC albums. Zero WebView, zero feeds, zero surprise renewals.
+          </p>
+
+          <div class="hero-cta-row">
+            <button type="button" class="btn btn-primary btn-lg" data-open-download>
+              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2v7.6M4.8 6.9L8 10.1l3.2-3.2M2.8 12.8h10.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span data-i18n="hero.ctaDownload">Download DMG (8.4 MB)</span>
+            </button>
+            <a class="btn btn-glass btn-lg" href="#early-bird">
+              <span data-i18n="hero.ctaEarlyBird">Join Early Bird</span>
+              <span class="cta-price-hint" data-i18n="hero.ctaPriceHint">from $29/yr · $49 lifetime</span>
+            </a>
+          </div>
+
+          <!-- Core Hard Telemetry Badges -->
+          <ul class="metric-badges" aria-label="Core engineering metrics">
+            <li data-i18n="badges.go">Pure Go Native</li>
+            <li data-i18n="badges.gpu">0% Idle GPU</li>
+            <li data-i18n="badges.dmg">8.4 MB DMG</li>
+            <li data-i18n="badges.dsp">100% Offline DSP</li>
+            <li data-i18n="badges.dark">Zero Dark Patterns</li>
+          </ul>
+        </div>
+
+        <!-- Switchable Real Metal GPU Screenshot Showcase -->
+        <div class="showcase-shell" aria-label="Real Metal GPU app captures">
+          <div class="showcase-topbar">
+            <div class="showcase-meta">
+              <span class="amber-dot" aria-hidden="true"></span>
+              <span class="showcase-badge" id="showcase-badge">REAL METAL GPU CAPTURE · 1280×800</span>
+            </div>
+            <div class="showcase-ripple-note" data-i18n="hero.rippleHint">
+              Glide or click the garden for live ripples · sleeps at 0% idle
+            </div>
+          </div>
+
+          <div class="showcase-stage" id="showcase-stage" data-aspect="landscape">
+            <img class="showcase-ambient-bg" id="showcase-ambient-bg" src="../assets/garden.jpg" alt="" aria-hidden="true">
+            <img
+              class="showcase-img"
+              id="showcase-img"
+              src="./shots/s1_soundscape.jpg"
+              alt="Swell S1 Endless Procedural Soundscape on Metal GPU"
+              width="1280"
+              height="800"
+            >
+          </div>
+
+          <div class="showcase-caption-bar">
+            <div class="showcase-caption-text">
+              <strong id="showcase-title">S1 · Endless Soundscapes</strong>
+              <span id="showcase-desc">Opens ready to play offline in 0 ms. 5 deterministic DSP scenes, 9-band FFT pulse, light focus timer, and 36% open ripple stage.</span>
+            </div>
+            <div class="showcase-nav-arrows" aria-label="Previous or next capture">
+              <button type="button" class="icon-pill" id="showcase-prev" aria-label="Previous capture">
+                <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 3.6L5.4 8l4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="icon-pill" id="showcase-next" aria-label="Next capture">
+                <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.6L10.6 8l-4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="showcase-tabs" role="tablist" aria-label="App interface states">
+            <button type="button" class="showcase-tab is-active" role="tab" aria-selected="true" data-shot="s1" data-i18n="shots.s1.tab">S1 Soundscapes</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="s2" data-i18n="shots.s2.tab">S2 3D Sculpt + Dual Bed</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="s3" data-i18n="shots.s3.tab">S3 Lossless × Rain Bed</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="s4" data-i18n="shots.s4.tab">S4 Reset Breathe</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="s7" data-i18n="shots.s7.tab">S7 Zen Desk Mode</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="recap" data-i18n="shots.recap.tab">4:5 Recap Card</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Why Native Performance & Craft Comparison -->
+    <section class="section" id="native-craft" aria-labelledby="native-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="native.eyebrow">WHY NATIVE · AUDIO &amp; CRAFT</p>
+          <h2 class="section-title" id="native-title" data-i18n="native.title">
+            Built to stay beside your IDE for 8 hours—without warming your laptop.
+          </h2>
+          <p class="section-lead" data-i18n="native.lead">
+            Swell is written in pure Go with MyGo native rendering—zero Electron, zero Chromium WebView, zero CGO. When the glass is calm or tucked into the Menu Bar, the GPU shader drops straight to 0%.
+          </p>
+        </div>
+
+        <div class="compare-wrap glass-panel">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="compare.colMetric">Dimension</th>
+                <th scope="col" class="col-swell">
+                  <span class="col-swell-tag">Swell</span>
+                  <span class="col-sub" data-i18n="compare.colSwellSub">Pure Go + MyGo Native</span>
+                </th>
+                <th scope="col">
+                  <span data-i18n="compare.colElectron">Electron / Web Ambient Apps</span>
+                </th>
+                <th scope="col">
+                  <span data-i18n="compare.colStreaming">Mainstream Streaming Apps</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" data-i18n="compare.r1.k">App &amp; Installer Footprint</th>
+                <td class="col-swell"><strong data-i18n="compare.r1.s">16.3 MB App · 8.4 MB DMG</strong></td>
+                <td data-i18n="compare.r1.e">180 – 380 MB+ bundled Chromium</td>
+                <td data-i18n="compare.r1.m">250 – 650 MB+ desktop client</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="compare.r2.k">Idle / Hidden GPU Usage</th>
+                <td class="col-swell"><strong data-i18n="compare.r2.s">0% Idle GPU (auto-sleep solver)</strong></td>
+                <td data-i18n="compare.r2.e">Continuous browser compositing &amp; WebGL</td>
+                <td data-i18n="compare.r2.m">Animated feeds, video canvases &amp; telemetry</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="compare.r3.k">Memory &amp; Audio CPU</th>
+                <td class="col-swell"><strong data-i18n="compare.r3.s">&lt; 80 MB RAM · &lt; 3% DSP CPU</strong></td>
+                <td data-i18n="compare.r3.e">300 – 900 MB across renderer processes</td>
+                <td data-i18n="compare.r3.m">450 MB – 1.2 GB+ resident memory</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="compare.r4.k">Offline &amp; Flight Mode</th>
+                <td class="col-swell"><strong data-i18n="compare.r4.s">100% Offline DSP &amp; Local FLAC</strong></td>
+                <td data-i18n="compare.r4.e">Cloud audio loops; breaks when tab closes</td>
+                <td data-i18n="compare.r4.m">Online-first DRM cache, expires offline</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="compare.r5.k">Cognitive Air-Gap</th>
+                <td class="col-swell"><strong data-i18n="compare.r5.s">Zero feeds, zero lyrics, zero nags</strong></td>
+                <td data-i18n="compare.r5.e">Streak pressure &amp; upgrade banners</td>
+                <td data-i18n="compare.r5.m">Comments, recommendations, autoplay hooks</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="compare.r6.k">Ownership &amp; Pricing</th>
+                <td class="col-swell"><strong data-i18n="compare.r6.s">Free Forever + Annual or One-Time Buy</strong></td>
+                <td data-i18n="compare.r6.e">Subscription-only, opaque trial renewals</td>
+                <td data-i18n="compare.r6.m">Perpetual monthly rent or ad interruptions</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Three Craft Pillars -->
+        <div class="craft-grid">
+          <article class="craft-card glass-panel">
+            <div class="craft-kicker" data-i18n="craft.c1.kicker">OPTICAL PHYSICS · GLASS.KAGE</div>
+            <h3 data-i18n="craft.c1.title">4×4 Cubic B-Spline Liquid Glass</h3>
+            <p data-i18n="craft.c1.body">
+              A fixed 1/60s 2D damped wave solver (160×146 float32) feeds analytic C¹ gradients into a native Metal/D3D11 shader with restrained 1–2 DIP dispersion and a feathered obsidian left pane—sleeping at 0% GPU the moment ripples settle.
+            </p>
+          </article>
+
+          <article class="craft-card glass-panel">
+            <div class="craft-kicker" data-i18n="craft.c2.kicker">DETERMINISTIC DSP · ENGINE V2</div>
+            <h3 data-i18n="craft.c2.title">Three-Layer Anti-Fatigue Evolution</h3>
+            <p data-i18n="craft.c2.body">
+              Dual-precision phase accumulators eliminate fixed-length loops. Euclidean/Markov micro-phrasing, ~6-minute meso tidal breath, and ~58-minute harmonic drift keep the soundscape alive without ever pulling you out of flow.
+            </p>
+          </article>
+
+          <article class="craft-card glass-panel">
+            <div class="craft-kicker" data-i18n="craft.c3.kicker">PRIVACY-FIRST · ZERO CLOUD</div>
+            <h3 data-i18n="craft.c3.title">Copyright-Clean &amp; Local by Default</h3>
+            <p data-i18n="craft.c3.body">
+              Every soundscape is synthesized deterministically on your CPU—no generative AI black boxes, no streaming trackers, no mandatory login, and zero audio paths or focus logs ever uploaded.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Dual-Core Modes & Workflow Showcase -->
+    <section class="section" id="workflows" aria-labelledby="workflows-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="workflows.eyebrow">DUAL-CORE ARCHITECTURE</p>
+          <h2 class="section-title" id="workflows-title" data-i18n="workflows.title">
+            Two distinct ways to protect your desk focus. One calm surface.
+          </h2>
+          <p class="section-lead" data-i18n="workflows.lead">
+            Switch in a single keystroke (⌘L) between endless procedural soundscapes and your own lossless albums wrapped in continuous environmental rain or ember warmth.
+          </p>
+        </div>
+
+        <!-- Mode 1 -->
+        <article class="feature-split glass-panel">
+          <div class="feature-body">
+            <span class="mode-pill" data-i18n="mode1.pill">CORE MODE 01 · ENDLESS SOUNDSCAPES</span>
+            <h3 class="feature-title" data-i18n="mode1.title">
+              5 evolving DSP soundscapes, 3D Sculpt &amp; dual ambient beds.
+            </h3>
+            <p class="feature-copy" data-i18n="mode1.copy">
+              Shape the acoustic field directly on the glass without touching a single synthesizer knob. Blend two procedural ambient textures simultaneously and save your exact mix as a portable <code>.swellpreset</code> recipe.
+            </p>
+            <ul class="feature-list">
+              <li data-i18n="mode1.li1"><strong>5 Soundscape Families</strong> — Focus, Deep Work, Light Flow, Calm Reading, and Reset · Breathe, running endlessly with smooth equal-power crossfades.</li>
+              <li data-i18n="mode1.li2"><strong>Real-Time 3D Sculpt</strong> — 1-pole smoothed Density, Warmth, and Pulse sliders tuned for zero zipper noise and instant ripple feedback.</li>
+              <li data-i18n="mode1.li3"><strong>Dual-Layer Ambient Beds</strong> — Mix 7 procedural textures (Pink, Brown, Rain, Wind, Stream, Ember) two at a time—like Rain 22% + Ember 14%.</li>
+              <li data-i18n="mode1.li4"><strong>Shareable <code>.swellpreset</code> Recipes</strong> — Export JSON recipes in one click or drag-and-drop a teammate's file straight onto the glass.</li>
+            </ul>
+
+            <div class="code-snippet-box" aria-label="Sample swellpreset recipe">
+              <div class="code-head">
+                <span>night_code.swellpreset</span>
+                <button type="button" class="copy-mini" data-copy-target="preset-code" data-i18n="common.copy">Copy</button>
+              </div>
+              <pre id="preset-code"><code>{
+  "version": 1,
+  "name": "Night Code",
+  "sceneId": "deep_work",
+  "density": 0.38,
+  "warmth": 0.72,
+  "pulse": 0.45,
+  "bedKind": "rain",
+  "bedLevel": 0.22,
+  "bedTone": 0.65,
+  "bed2Kind": "ember",
+  "bed2Level": 0.14,
+  "theme": "karesansui"
+}</code></pre>
+            </div>
+          </div>
+
+          <div class="feature-visual">
+            <figure class="shot-frame">
+              <img src="./shots/s2_sculpt_bed.jpg" alt="Swell S2 3D Sculpt and Dual-Layer Ambient Bed interface" width="1280" height="800" loading="lazy">
+              <figcaption data-i18n="mode1.caption">Real Metal capture · S2 Inline 3D Sculpt, Dual-Layer Ambient Bed &amp; saved .swellpreset recipes</figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <!-- Mode 2 -->
+        <article class="feature-split feature-split-reverse glass-panel">
+          <div class="feature-body">
+            <span class="mode-pill" data-i18n="mode2.pill">CORE MODE 02 · LOCAL LOSSLESS × AMBIENT BED</span>
+            <h3 class="feature-title" data-i18n="mode2.title">
+              Your local FLAC &amp; WAV albums, cushioned by continuous rain.
+            </h3>
+            <p class="feature-copy" data-i18n="mode2.copy">
+              Already own instrumental albums you love—Sakamoto, classical, jazz, post-rock, or film scores? Drop your folder onto Swell and layer gentle rain, wind, or brown noise underneath through a unified 48 kHz master bus.
+            </p>
+            <ul class="feature-list">
+              <li data-i18n="mode2.li1"><strong>Pure-Go Lossless Engine</strong> — Native decoding, embedded artwork, and metadata (UTF-8 / UTF-16 / GB18030) for FLAC, WAV, AIFF, MP3, M4A, and Ogg Vorbis.</li>
+              <li data-i18n="mode2.li2"><strong>Continuous Bed Across Track Gaps</strong> — When one track ends and the next begins, your rain or wind bed stays steady so silence never breaks your concentration.</li>
+              <li data-i18n="mode2.li3"><strong>ReplayGain Loudness Matching</strong> — Reads track and album ReplayGain tags automatically to prevent jarring volume jumps between releases.</li>
+              <li data-i18n="mode2.li4"><strong>Per-Album Mix Memory</strong> — Pin a favorite ambient ratio to any album (e.g., 22% Rain for piano trios) and Swell restores it whenever you return.</li>
+            </ul>
+          </div>
+
+          <div class="feature-visual">
+            <figure class="shot-frame">
+              <img src="./shots/s3_local_bed.jpg" alt="Swell S3 Local Lossless FLAC playback layered with continuous Rain ambient bed" width="1280" height="800" loading="lazy">
+              <figcaption data-i18n="mode2.caption">Real Metal capture · S3 24-bit/96 kHz FLAC with continuous 22% Rain overlay, ReplayGain &amp; Album Mix pin</figcaption>
+            </figure>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Section 4: Desktop Workflow Integration, Shortcuts, Automation & Recap Card -->
+    <section class="section" id="shortcuts" aria-labelledby="shortcuts-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="flow.eyebrow">WORKFLOW EMBEDDING · SHORTCUTS &amp; AUTOMATION</p>
+          <h2 class="section-title" id="shortcuts-title" data-i18n="flow.title">
+            Quiet in the Menu Bar. Scriptable from Shortcuts and Raycast.
+          </h2>
+          <p class="section-lead" data-i18n="flow.lead">
+            Control Swell without leaving full-screen code or design tools. Tuck the window away at 0% GPU, trigger scenes via global keys or <code>swell://</code> URLs, and wrap sessions with a calm 4:5 recap card.
+          </p>
+        </div>
+
+        <div class="workflow-grid">
+          <!-- Menu Bar & Shortcuts Card -->
+          <article class="workflow-card glass-panel">
+            <div class="workflow-card-head">
+              <span class="wf-tag" data-i18n="flow.menubar.tag">NATIVE TRAY &amp; HOTKEYS</span>
+              <h3 data-i18n="flow.menubar.title">Menu Bar &amp; Zero-Conflict Shortcuts</h3>
+              <p data-i18n="flow.menubar.body">
+                A monochrome Retina ripple icon lives in your macOS Menu Bar or Windows Tray with an optional live countdown. Built-in shortcuts avoid collisions with VS Code, Cursor, Xcode, and Figma.
+              </p>
+            </div>
+            <dl class="kbd-list">
+              <div class="kbd-row">
+                <dt><kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd></dt>
+                <dd data-i18n="flow.kbd.globalPlay">Global Play / Pause from any app</dd>
+              </div>
+              <div class="kbd-row">
+                <dt><kbd>⌃</kbd><kbd>⌥</kbd><kbd>R</kbd></dt>
+                <dd data-i18n="flow.kbd.globalReset">Global 3-min Reset / Breathe sanctuary</dd>
+              </div>
+              <div class="kbd-row">
+                <dt><kbd>⌃</kbd><kbd>⌥</kbd><kbd>S</kbd></dt>
+                <dd data-i18n="flow.kbd.globalWin">Summon or hide window (0% GPU hidden)</dd>
+              </div>
+              <div class="kbd-row">
+                <dt><kbd>⌘</kbd><kbd>L</kbd> · <kbd>⌘</kbd><kbd>T</kbd> · <kbd>⌘</kbd><kbd>B</kbd></dt>
+                <dd data-i18n="flow.kbd.core">Switch Core · 3D Sculpt · Toggle Ambient Bed</dd>
+              </div>
+              <div class="kbd-row">
+                <dt><kbd>⌘</kbd><kbd>⇧</kbd><kbd>Z</kbd></dt>
+                <dd data-i18n="flow.kbd.zen">Toggle Zen Desk Presentation Mode</dd>
+              </div>
+            </dl>
+          </article>
+
+          <!-- swell:// URL Scheme Automation Card -->
+          <article class="workflow-card glass-panel">
+            <div class="workflow-card-head">
+              <span class="wf-tag" data-i18n="flow.auto.tag">DEEP LINK AUTOMATION</span>
+              <h3 data-i18n="flow.auto.title"><code>swell://</code> for Shortcuts &amp; Raycast</h3>
+              <p data-i18n="flow.auto.body">
+                Wire Swell directly into macOS Focus Modes, Apple Shortcuts, Raycast Quicklinks, or shell aliases. Click any command below to copy.
+              </p>
+            </div>
+            <div class="uri-list">
+              <button type="button" class="uri-item" data-copy-text='open "swell://scene/deep_work?timer=45&bed=rain&level=25&bed2=ember&level2=14&play=1"'>
+                <span class="uri-label" data-i18n="flow.uri.deep">45m Deep Work + Rain 25% + Ember 14%</span>
+                <code>swell://scene/deep_work?timer=45&amp;bed=rain&amp;level=25&amp;bed2=ember&amp;level2=14&amp;play=1</code>
+                <span class="uri-copy-state" data-i18n="common.copy">Copy</span>
+              </button>
+              <button type="button" class="uri-item" data-copy-text='open "swell://reset?rhythm=4-7-8"'>
+                <span class="uri-label" data-i18n="flow.uri.reset">3-minute 4-7-8 Reset Breathe pause</span>
+                <code>swell://reset?rhythm=4-7-8</code>
+                <span class="uri-copy-state" data-i18n="common.copy">Copy</span>
+              </button>
+              <button type="button" class="uri-item" data-copy-text='open "swell://library?bed=rain&level=22&play=1"'>
+                <span class="uri-label" data-i18n="flow.uri.library">Local lossless album + 22% Rain overlay</span>
+                <code>swell://library?bed=rain&amp;level=22&amp;play=1</code>
+                <span class="uri-copy-state" data-i18n="common.copy">Copy</span>
+              </button>
+              <button type="button" class="uri-item" data-copy-text='open "swell://zen"'>
+                <span class="uri-label" data-i18n="flow.uri.zen">Toggle side-display Zen Presentation Mode</span>
+                <code>swell://zen</code>
+                <span class="uri-copy-state" data-i18n="common.copy">Copy</span>
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Rituals & 4:5 Recap Card Strip -->
+        <div class="ritual-strip glass-panel">
+          <div class="ritual-copy">
+            <span class="wf-tag" data-i18n="flow.recap.tag">GENTLE FOCUS RITUALS · 100% LOCAL</span>
+            <h3 data-i18n="flow.recap.title">No streaks, no harsh alarms—just a singing-bowl fade and a watermark-free 4:5 recap card.</h3>
+            <p data-i18n="flow.recap.body">
+              Choose 25 / 45 / 60 / 90 min countdowns or open-ended ∞ Flow. Sessions close with a soft singing-bowl fadeout, transition cleanly into a 3-minute concentric ripple Reset (4-4-6, 4-7-8, or Box 4-4-4-4), and let you export a crisp 1080×1350 GPU-rendered summary card stored strictly on your machine.
+            </p>
+            <div class="ritual-pills">
+              <span data-i18n="flow.recap.p1">Auto-pause on Bluetooth disconnect &amp; sleep</span>
+              <span data-i18n="flow.recap.p2">Zero cloud tracking or broken-streak guilt</span>
+              <span data-i18n="flow.recap.p3">1080×1350 PNG export</span>
+            </div>
+          </div>
+          <div class="ritual-visuals">
+            <figure class="mini-shot mini-shot-portrait">
+              <img src="./shots/recap_card.jpg" alt="Swell 4:5 GPU-rendered watermark-free Calm Recap Card" width="1080" height="1350" loading="lazy">
+            </figure>
+            <figure class="mini-shot mini-shot-landscape">
+              <img src="./shots/s4_reset_breathe.jpg" alt="Swell S4 Reset Breathe concentric liquid glass ripple sanctuary" width="1280" height="800" loading="lazy">
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Transparent Pricing & Zero Dark Patterns -->
+    <section class="section" id="pricing" aria-labelledby="pricing-title">
+      <div class="container">
+        <div class="section-head section-head-pricing">
+          <div>
+            <p class="eyebrow" data-i18n="pricing.eyebrow">TRANSPARENT PRICING · ZERO DARK PATTERNS</p>
+            <h2 class="section-title" id="pricing-title" data-i18n="pricing.title">
+              Honest software pricing. Keep it forever or subscribe lightly.
+            </h2>
+            <p class="section-lead" data-i18n="pricing.lead">
+              Same clear prices everywhere. Start a 7-day full Pro trial with no credit card required—when it ends, Swell quietly returns to Free Forever without touching your local music library.
+            </p>
+          </div>
+
+          <div class="currency-switch" role="group" aria-label="Currency display">
+            <button type="button" class="curr-btn is-active" data-set-currency="USD" aria-pressed="true">$ USD</button>
+            <button type="button" class="curr-btn" data-set-currency="CNY" aria-pressed="false">¥ CNY</button>
+          </div>
+        </div>
+
+        <!-- Zero Dark Pattern Trust Bar -->
+        <div class="trust-strip">
+          <div class="trust-item">
+            <span class="amber-dot" aria-hidden="true"></span>
+            <span data-i18n="pricing.trust1">7-Day Trial · No Credit Card</span>
+          </div>
+          <div class="trust-item">
+            <span class="amber-dot" aria-hidden="true"></span>
+            <span data-i18n="pricing.trust2">Auto-Reverts to Free Forever</span>
+          </div>
+          <div class="trust-item">
+            <span class="amber-dot" aria-hidden="true"></span>
+            <span data-i18n="pricing.trust3">Up to 3 Personal Computers</span>
+          </div>
+          <div class="trust-item">
+            <span class="amber-dot" aria-hidden="true"></span>
+            <span data-i18n="pricing.trust4">Paddle · Mac App Store · Setapp · CN Keys</span>
+          </div>
+        </div>
+
+        <!-- Three Pricing Cards -->
+        <div class="pricing-grid">
+          <!-- Free Forever -->
+          <article class="price-card glass-panel">
+            <div class="price-head">
+              <p class="tier-eyebrow" data-i18n="pricing.free.eyebrow">PERMANENT FREE TIER</p>
+              <h3 class="tier-name" data-i18n="pricing.free.name">Free Forever</h3>
+              <div class="price-figure">
+                <span class="price-main" data-price-key="freeMain">$0</span>
+                <span class="price-period" data-i18n="pricing.free.period">forever · no daily limit</span>
+              </div>
+              <p class="price-note" data-i18n="pricing.free.note">No ads, no 90-minute cutoff, no mandatory account.</p>
+            </div>
+
+            <ul class="tier-features">
+              <li data-i18n="pricing.free.f1">Endless Focus &amp; Deep Work DSP soundscapes</li>
+              <li data-i18n="pricing.free.f2">Complete local lossless library (FLAC / WAV / AIFF / M4A / MP3 / Ogg)</li>
+              <li data-i18n="pricing.free.f3">Pink Noise &amp; Rain beds + basic Rain overlay on local music</li>
+              <li data-i18n="pricing.free.f4">25 / 45 min light timer + 3-min Reset Breathe</li>
+              <li data-i18n="pricing.free.f5">Golden Karesansui liquid-glass flagship theme</li>
+              <li data-i18n="pricing.free.f6">Non-blocking 3-minute live previews of any Pro scene</li>
+            </ul>
+
+            <div class="price-footer">
+              <button type="button" class="btn btn-glass btn-block" data-open-download data-i18n="pricing.free.cta">
+                Download Free (8.4 MB DMG)
+              </button>
+            </div>
+          </article>
+
+          <!-- Pro Annual -->
+          <article class="price-card price-card-featured glass-panel">
+            <div class="price-head">
+              <div class="tier-top-row">
+                <p class="tier-eyebrow" data-i18n="pricing.annual.eyebrow">EARLY BIRD · FLEXIBLE</p>
+                <span class="early-badge" data-i18n="pricing.earlyTag">Early Bird</span>
+              </div>
+              <h3 class="tier-name" data-i18n="pricing.annual.name">Pro Annual</h3>
+              <div class="price-figure">
+                <span class="price-main price-amber" data-price-key="annualEarly">$29</span>
+                <span class="price-period" data-price-key="annualUnit">/ yr</span>
+                <span class="price-strike" data-price-key="annualStd">$39/yr</span>
+              </div>
+              <p class="price-note" data-price-key="annualNote">Standard $39/yr (or $5.99/mo). Transparent renewal notices.</p>
+            </div>
+
+            <ul class="tier-features">
+              <li data-i18n="pricing.pro.f1">All 5 soundscapes + future soundscape families</li>
+              <li data-i18n="pricing.pro.f2">3D Sculpt (Density / Warmth / Pulse) + <code>.swellpreset</code> export</li>
+              <li data-i18n="pricing.pro.f3">All 7 Ambient Beds + Dual-Layer Mixing (e.g. Rain + Ember)</li>
+              <li data-i18n="pricing.pro.f4">Per-Album Mix memory &amp; ReplayGain loudness matching</li>
+              <li data-i18n="pricing.pro.f5">Full Menu Bar, custom global hotkeys, <code>swell://</code> &amp; 4:5 Recap Card</li>
+              <li data-i18n="pricing.pro.f6">4 GPU Material Themes · 3 personal computers · all major updates</li>
+            </ul>
+
+            <div class="price-footer">
+              <button type="button" class="btn btn-amber btn-block" data-checkout-plan="pro_annual" data-i18n="pricing.annual.cta">
+                Reserve Pro Annual via Paddle
+              </button>
+            </div>
+          </article>
+
+          <!-- Pro Lifetime v1 -->
+          <article class="price-card glass-panel">
+            <div class="price-head">
+              <div class="tier-top-row">
+                <p class="tier-eyebrow" data-i18n="pricing.lifetime.eyebrow">ONE-TIME OWNERSHIP</p>
+                <span class="early-badge" data-i18n="pricing.earlyTag">Early Bird</span>
+              </div>
+              <h3 class="tier-name" data-i18n="pricing.lifetime.name">Pro Lifetime v1</h3>
+              <div class="price-figure">
+                <span class="price-main" data-price-key="lifetimeEarly">$49</span>
+                <span class="price-period" data-i18n="pricing.lifetime.period">one-time</span>
+                <span class="price-strike" data-price-key="lifetimeStd">$79</span>
+              </div>
+              <p class="price-note" data-price-key="lifetimeNote">Standard $79. Own Swell v1.x permanently—never pulled back.</p>
+            </div>
+
+            <ul class="tier-features">
+              <li data-i18n="pricing.life.f1">Everything in Pro Annual across all Swell v1.x releases</li>
+              <li data-i18n="pricing.life.f2">Offline Ed25519 license key (<code>SWELL-V1-...</code>) — zero cloud lock-in</li>
+              <li data-i18n="pricing.life.f3">Valid on up to 3 personal macOS / Windows / Linux machines</li>
+              <li data-i18n="pricing.life.f4">Permanent v1 ownership guarantee — zero retroactive paywalls</li>
+              <li data-i18n="pricing.life.f5">50% loyalty discount if you ever upgrade to a future v2.0</li>
+              <li data-i18n="pricing.life.f6">Available via Paddle Direct &amp; CN licensed channels (SSPai / Lizhi)</li>
+            </ul>
+
+            <div class="price-footer">
+              <button type="button" class="btn btn-primary btn-block" data-checkout-plan="pro_lifetime_v1" data-i18n="pricing.lifetime.cta">
+                Reserve Lifetime v1 via Paddle
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Real In-App Licensing & Material Themes Proof -->
+        <div class="license-proof glass-panel">
+          <div class="license-proof-visual">
+            <img src="./shots/s6_license_themes.jpg" alt="Swell S6 in-app zero-dark-pattern licensing overlay and 4 live GPU material themes" width="1280" height="800" loading="lazy">
+          </div>
+          <div class="license-proof-copy">
+            <span class="wf-tag" data-i18n="pricing.proof.tag">IN-APP REALITY · S6 OVERLAY</span>
+            <h3 data-i18n="pricing.proof.title">Same honest terms inside the app—plus 4 live GPU material themes.</h3>
+            <p data-i18n="pricing.proof.body">
+              Activating Swell takes one pasted Ed25519 key with instant local verification. Switch live shader themes on the spot: Golden Karesansui, Kyoto Moss Rain, Nordic Frost, and Obsidian Dusk.
+            </p>
+            <div class="channel-list" aria-label="Distribution channels">
+              <div class="channel-chip">
+                <strong>Paddle</strong>
+                <span data-i18n="pricing.ch.paddle">Global Direct · VAT/Tax MoR</span>
+              </div>
+              <div class="channel-chip">
+                <strong>Mac App Store</strong>
+                <span data-i18n="pricing.ch.mas">Sandboxed · Native IAP (Phase 2)</span>
+              </div>
+              <div class="channel-chip">
+                <strong>Setapp</strong>
+                <span data-i18n="pricing.ch.setapp">Included Subscription Pool (Phase 2)</span>
+              </div>
+              <div class="channel-chip">
+                <strong data-i18n="pricing.ch.cnTitle">CN Genuine Keys</strong>
+                <span data-i18n="pricing.ch.cn">SSPai / Digital Lizhi Activation</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Early Bird Reservation Form -->
+        <div class="early-bird-card glass-panel" id="early-bird">
+          <div class="eb-intro">
+            <p class="eyebrow" data-i18n="eb.eyebrow">PHASE 0 / 1 LAUNCH · EARLY BIRD LIST</p>
+            <h3 class="eb-title" data-i18n="eb.title">Lock in Early Bird pricing &amp; get the first notarized build.</h3>
+            <p class="eb-desc" data-i18n="eb.desc">
+              Reserve your launch-week Early Bird link ($29/yr · $49 lifetime | ¥68/年 · ¥98 买断) and receive release notes when the public DMG drops. One email at launch—no drip marketing sequences.
+            </p>
+            <div class="eb-paddle-note">
+              <span class="amber-dot" aria-hidden="true"></span>
+              <span data-i18n="eb.paddleNote">Paddle.js Checkout hook (<code>window.SwellCheckout</code>) is pre-wired for one-line activation when your live Paddle Price IDs are configured.</span>
+            </div>
+          </div>
+
+          <form class="eb-form" id="early-bird-form" novalidate>
+            <div class="field-group">
+              <label for="eb-email" data-i18n="eb.emailLabel">Email address</label>
+              <input
+                type="email"
+                id="eb-email"
+                required
+                autocomplete="email"
+                placeholder="you@studio.dev"
+                data-i18n-placeholder="eb.emailPlaceholder"
+              >
+              <span class="field-error" id="eb-email-error" role="alert" aria-live="polite"></span>
+            </div>
+
+            <div class="field-row">
+              <div class="field-group">
+                <label for="eb-os" data-i18n="eb.osLabel">Primary desktop OS</label>
+                <select id="eb-os">
+                  <option value="macos">macOS (Apple Silicon / Intel)</option>
+                  <option value="windows">Windows 11 / 10</option>
+                  <option value="linux">Linux</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="eb-plan" data-i18n="eb.planLabel">Preferred option</label>
+                <select id="eb-plan">
+                  <option value="pro_lifetime_v1" data-i18n="eb.optLifetime">Pro Lifetime v1 (Early Bird $49 / ¥98)</option>
+                  <option value="pro_annual" data-i18n="eb.optAnnual">Pro Annual (Early Bird $29/yr / ¥68/yr)</option>
+                  <option value="free_beta" data-i18n="eb.optFree">Free Forever &amp; Release Notes</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="eb-note" data-i18n="eb.noteLabel">Workflow or audio note (optional)</label>
+              <input
+                type="text"
+                id="eb-note"
+                maxlength="160"
+                placeholder="e.g., FLAC classical library + Rain overlay beside Cursor"
+                data-i18n-placeholder="eb.notePlaceholder"
+              >
+            </div>
+
+            <button type="submit" id="eb-submit" class="btn btn-amber btn-block btn-lg" disabled data-i18n="eb.submit">
+              Reserve Early Bird Spot
+            </button>
+
+            <noscript>
+              <p class="eb-privacy">
+                JavaScript is required to save this local-only Early Bird reservation in your browser; submission stays disabled without JavaScript so your details are never sent in a URL.
+              </p>
+            </noscript>
+
+            <p class="eb-privacy" data-i18n="eb.privacy">
+              Privacy note: This static preview validates and saves your reservation locally in your browser (localStorage) without sending external network requests. Connect your form endpoint or Paddle live IDs before public launch.
+            </p>
+
+            <div class="eb-status" id="eb-status" hidden aria-live="polite">
+              <div class="eb-status-head">
+                <span class="amber-dot" aria-hidden="true"></span>
+                <strong data-i18n="eb.successTitle">Early Bird reservation saved locally</strong>
+              </div>
+              <p class="eb-status-detail" id="eb-status-detail"></p>
+              <div class="eb-status-actions">
+                <button type="button" class="btn btn-glass btn-sm" id="eb-copy-receipt" data-i18n="eb.copyReceipt">Copy Receipt</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="eb-clear-receipt" data-i18n="eb.editAgain">Edit</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 6: Compliance Boundaries, Privacy & Honest FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="faq.eyebrow">TRANSPARENCY · PRIVACY &amp; FAQ</p>
+          <h2 class="section-title" id="faq-title" data-i18n="faq.title">
+            Clear technical principles, honest boundaries.
+          </h2>
+        </div>
+
+        <!-- Compliance & Privacy Pledge -->
+        <div class="pledge-grid">
+          <article class="pledge-card glass-panel">
+            <h3 data-i18n="pledge.p1.title">Acoustic Utility — Strictly Non-Medical</h3>
+            <p data-i18n="pledge.p1.body">
+              Swell is a desktop soundscape and acoustic masking utility built to reduce environmental distraction and track-switching friction during desk work. It is not a medical device, health service, or diagnostic tool, and makes no clinical, health, or cognitive-enhancement claims.
+            </p>
+          </article>
+          <article class="pledge-card glass-panel">
+            <h3 data-i18n="pledge.p2.title">100% On-Device Privacy &amp; Offline DSP</h3>
+            <p data-i18n="pledge.p2.body">
+              All procedural soundscapes, ambient textures, local FLAC/WAV scanning, and 7-day focus statistics run strictly on your device. No account is required, no library paths leave your machine, and offline Ed25519 keys remain valid in airplane mode.
+            </p>
+          </article>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item glass-panel" open>
+            <summary data-i18n="faq.q1.q">How does Swell play endlessly offline without generative AI or cloud streaming?</summary>
+            <p data-i18n="faq.q1.a">
+              Swell runs a deterministic pure-Go DSP engine directly on your CPU at 48 kHz. Dual-precision phase accumulators eliminate fixed track boundaries, while three-layer macro-evolution (Euclidean/Markov phrasing, ~6-minute meso tidal density shifts, and ~58-minute harmonic color arcs) prevents loop fatigue—using under 3% CPU with zero cloud calls and zero generative AI black boxes.
+            </p>
+          </details>
+
+          <details class="faq-item glass-panel">
+            <summary data-i18n="faq.q2.q">How does Swell achieve 0% idle GPU and an 8.4 MB DMG?</summary>
+            <p data-i18n="faq.q2.a">
+              Unlike Electron or web-wrapped focus tools that bundle a full Chromium runtime, Swell compiles directly to a native binary in pure Go via MyGo (zero WebView, zero CGO). The 2D liquid-glass wave solver automatically sleeps once surface energy drops below its calm epsilon, and hiding the window to the Menu Bar halts GPU rendering completely.
+            </p>
+          </details>
+
+          <details class="faq-item glass-panel">
+            <summary data-i18n="faq.q3.q">How do offline Ed25519 license keys and 3-machine activation work?</summary>
+            <p data-i18n="faq.q3.a">
+              Direct Pro keys (SWELL-V1-...) carry a cryptographically signed Ed25519 payload verified locally inside the app. One license covers up to 3 personal computers across macOS, Windows, and Linux—so your software keeps working offline even on long flights or restricted corporate networks.
+            </p>
+          </details>
+
+          <details class="faq-item glass-panel">
+            <summary data-i18n="faq.q4.q">What happens after the 7-day Pro trial ends?</summary>
+            <p data-i18n="faq.q4.a">
+              Direct builds never ask for a credit card to begin the 7-day trial. When day 7 concludes, Swell smoothly reverts to Free Forever: Focus, Deep Work, Pink/Rain beds, and your full local lossless music library continue working without interruption or lockouts.
+            </p>
+          </details>
+
+          <details class="faq-item glass-panel">
+            <summary data-i18n="faq.q5.q">Are my local FLAC/WAV files, tags, or focus sessions ever uploaded?</summary>
+            <p data-i18n="faq.q5.a">
+              Never. Folder metadata, ReplayGain tags, saved .swellpreset recipes, and local focus stats stay exclusively in your local application support directory. Optional crash diagnostics are off by default.
+            </p>
+          </details>
+
+          <details class="faq-item glass-panel">
+            <summary data-i18n="faq.q6.q">Which purchase channels are supported globally and in Mainland China?</summary>
+            <p data-i18n="faq.q6.a">
+              Global direct purchases are handled by Paddle (Merchant of Record with automatic VAT/GST tax invoices) supporting cards and regional methods. Mac App Store (15% Small Business Program, sandboxed IAP) and Setapp roll out in Phase 2, alongside official Mainland China genuine activation keys via SSPai and Digital Lizhi.
+            </p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Minimal Obsidian Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="../resources/icon.png" alt="Swell" width="24" height="24">
+        <div>
+          <strong>Swell</strong>
+          <span data-i18n="footer.tagline">Every note lands on the glass.</span>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="#workflows" data-i18n="nav.features">Features</a>
+        <a href="#native-craft" data-i18n="nav.craft">Audio &amp; Craft</a>
+        <a href="#pricing" data-i18n="nav.pricing">Pricing</a>
+        <a href="#shortcuts" data-i18n="nav.shortcuts">Shortcuts</a>
+        <a href="#faq" data-i18n="footer.faq">FAQ</a>
+      </div>
+
+      <p class="footer-meta" data-i18n="footer.meta">
+        Pure Go Native · 0% Idle GPU · 100% Offline Deterministic DSP · Non-medical desktop focus soundscape utility.
+      </p>
+    </div>
+  </footer>
+
+  <!-- Single-Layer Smoked Obsidian Sheet Modal (Download / Paddle Checkout Stub) -->
+  <div class="modal-backdrop" id="swell-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-sheet glass-panel">
+      <button type="button" class="modal-close" id="modal-close" aria-label="Close dialog">
+        <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+      <p class="eyebrow" id="modal-eyebrow">SWELL DIRECT</p>
+      <h3 class="modal-title" id="modal-title">Download Swell</h3>
+      <p class="modal-body" id="modal-body"></p>
+      <div class="modal-details" id="modal-details"></div>
+      <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

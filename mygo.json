@@ -2,14 +2,21 @@
   "name": "Swell",
   "slug": "swell",
   "identifier": "com.zbin.swell",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "out": "build",
   "icon": "resources/icon.png",
+  "urlSchemes": ["swell"],
   "fileAssociations": [
     {
       "ext": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "aiff"],
       "name": "Audio Track",
       "mimeType": "audio/*",
+      "role": "Viewer"
+    },
+    {
+      "ext": ["swellpreset"],
+      "name": "Swell Soundscape Preset",
+      "mimeType": "application/json",
       "role": "Viewer"
     }
   ]

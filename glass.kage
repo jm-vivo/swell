@@ -1,21 +1,27 @@
 package main
 
 // Uniforms (logical DIPs or normalized coordinates):
-//   CardRect: x, y, w, h of the centered floating glass card in DIPs
-//   Radius:   card corner radius in DIPs
-//   Parallax: damped background shift in normalized screen UV (typically +-0.011)
-//   WaveGain: 0 when ReduceMotion is active, 1 otherwise
-//   Glow:     subtle 0..1 audio energy lift for the specular sheen
+//   CardRect:    x, y, w, h of the centered floating glass card in DIPs
+//   Radius:      card corner radius in DIPs
+//   Parallax:    damped background shift in normalized screen UV (typically +-0.011)
+//   WaveGain:    0 when ReduceMotion is active, 1 otherwise
+//   Glow:        subtle 0..1 audio energy lift for the specular sheen
+//   ThemeTint:   RGB garden grade tint multiplier + A oblique warm sun strength
+//   ObsidianCol: RGB left obsidian feather base + A obsidian opacity (lowered in Reset mode)
+//   RimTint:     RGB directional outer rim highlight tint
 //
 // Images:
 //   image0: karesansui Zen rock garden photograph
 //   image1: 16-bit packed wave heightfield (R = high byte, G = low byte, A = 1)
 var (
-	CardRect vec4
-	Radius   float
-	Parallax vec2
-	WaveGain float
-	Glow     float
+	CardRect    vec4
+	Radius      float
+	Parallax    vec2
+	WaveGain    float
+	Glow        float
+	ThemeTint   vec4
+	ObsidianCol vec4
+	RimTint     vec4
 )
 
 // sdRoundBox returns signed distance to a rounded rectangle centered at origin
@@ -60,8 +66,12 @@ func sampleGardenRaw(screenUV vec2) vec3 {
 // warm oblique golden-hour lift from the upper-left corner and gentle highlight roll-off.
 func gradeGarden(raw vec3, screenUV vec2) vec3 {
 	c := pow(max(raw, vec3(0.0, 0.0, 0.0)), vec3(1.14, 1.14, 1.14)) * 0.84
-	// Restrained cool-slate neutrality so white typography & warm #fdbc75 timer pop cleanly.
-	c *= vec3(0.95, 0.97, 1.01)
+	// Theme-aware color grading (default karesansui: 0.95, 0.97, 1.01).
+	tint := ThemeTint.rgb
+	if tint.x+tint.y+tint.z < 0.01 {
+		tint = vec3(0.95, 0.97, 1.01)
+	}
+	c *= tint
 	// Soft highlight roll-off prevents glare on the sunlit shoulder of the right basalt stone.
 	luma := dot(c, vec3(0.299, 0.587, 0.114))
 	if luma > 0.54 {
@@ -69,8 +79,12 @@ func gradeGarden(raw vec3, screenUV vec2) vec3 {
 		c *= (luma - roll) / max(luma, 1e-4)
 	}
 	// Warm oblique afternoon sun entering from the upper-left.
+	sunScale := ThemeTint.a
+	if sunScale <= 0.001 {
+		sunScale = 1.0
+	}
 	dSun := screenUV - vec2(0.08, 0.05)
-	sunLift := exp(-dot(dSun, dSun) * 2.1)
+	sunLift := exp(-dot(dSun, dSun) * 2.1) * sunScale
 	c += vec3(0.075, 0.052, 0.018) * sunLift
 	return c
 }
@@ -266,9 +280,16 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	refracted *= 1.0 - readX*readY*0.24
 
 	// 4. Dual-material horizontal soft feather BEFORE unified specular highlights!
-	// 0..33.5% solid deep obsidian #070707, 33.5..44.5% smoothstep feather, 44.5..100% clear thick glass.
-	obsidianMask := smoothstep(0.445, 0.335, cardUV.x)
-	obsidian := vec3(0.027, 0.027, 0.029) // #070707
+	// 0..33.5% solid deep obsidian, 33.5..44.5% smoothstep feather, 44.5..100% clear thick glass.
+	obsAlpha := ObsidianCol.a
+	if obsAlpha <= 0.001 {
+		obsAlpha = 1.0
+	}
+	obsidianMask := smoothstep(0.445, 0.335, cardUV.x) * obsAlpha
+	obsidian := ObsidianCol.rgb
+	if obsidian.x+obsidian.y+obsidian.z < 0.001 {
+		obsidian = vec3(0.027, 0.027, 0.029) // #070707
+	}
 	glassCol := mix(refracted, obsidian, obsidianMask)
 
 	// 5. Unified, continuously shaded glossy specular & Fresnel reflection across the ENTIRE card
@@ -354,7 +375,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	dirBL := max(dot(dir, normalize(vec2(-0.72, 0.70))), 0.0)
 	rimWeight := 0.40 + 0.58*pow(dirTR, 1.25) + 0.36*pow(dirBR, 1.35) + 0.28*pow(dirTL, 1.45) - 0.16*pow(dirBL, 1.4)
 	rimWeight = clamp(rimWeight, 0.28, 1.0)
-	rimTint := mix(vec3(0.92, 0.94, 0.97), vec3(1.0, 0.97, 0.92), dirTL*0.65)
+	rimWarm := RimTint.rgb
+	if rimWarm.x+rimWarm.y+rimWarm.z < 0.01 {
+		rimWarm = vec3(1.0, 0.97, 0.92)
+	}
+	rimTint := mix(vec3(0.92, 0.94, 0.97), rimWarm, dirTL*0.65)
 	glassCol = mix(glassCol, rimTint, rimBand*rimWeight*0.88)
 
 	// Anti-aliased composite over shadowed Zen garden background.

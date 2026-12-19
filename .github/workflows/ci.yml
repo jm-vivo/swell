@@ -22,6 +22,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Commercial compliance gate (no third-party iTunes preview caching)
+        run: |
+          if [ -f itunes.go ]; then
+            echo "ERROR: itunes.go must not exist in commercial builds"
+            exit 1
+          fi
+          if grep -rn "itunes\.apple\.com\|previewURL\|remoteAlbum" *.go README.md; then
+            echo "ERROR: forbidden iTunes preview references found"
+            exit 1
+          fi
+
       - name: Run go vet
         run: go vet ./...
 
@@ -29,7 +40,9 @@ jobs:
         run: go tool mygo vet
 
       - name: Run tests
-        run: go test -v ./...
+        run: go test -count=1 -v ./...
 
-      - name: Build binary
-        run: go build -o /tmp/swell .
+      - name: Build binaries
+        run: |
+          go build -o /tmp/swell .
+          go build -o /tmp/swell-keygen ./cmd/swell-keygen

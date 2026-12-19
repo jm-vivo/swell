@@ -1,4 +1,32 @@
-/build/
+# Build & packaging outputs
+build/
+dist/
 /.mygo/
 /artifacts/
+/swell
+/swell.exe
+/swell-keygen
 mygo_windows_*.syso
+*.dmg
+*.pkg
+*.app/
+
+# Private keys, signing certificates & environment secrets (NEVER commit)
+*.key
+*.pem
+*.p12
+*.p8
+*.cer
+*.csr
+*.mobileprovision
+*.provisionprofile
+ed25519_private*
+.env
+.env.*
+
+# Generated reseller/customer license batches
+swell-licenses*.csv
+
+# OS metadata
+.DS_Store
+._*

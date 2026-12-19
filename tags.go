@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,15 +19,17 @@ import (
 const maxTagBytes = 16 << 20 // cap single tag block / artwork read at 16 MiB
 
 type audioTags struct {
-	title       string
-	artist      string
-	albumArtist string
-	album       string
-	year        string
-	trackNo     int
-	discNo      int
-	bitDepth    int
-	cover       []byte
+	title         string
+	artist        string
+	albumArtist   string
+	album         string
+	year          string
+	trackNo       int
+	discNo        int
+	bitDepth      int
+	replayGainDB  float64
+	hasReplayGain bool
+	cover         []byte
 }
 
 // readAudioTags parses embedded metadata (and optionally front cover art) from
@@ -111,6 +114,10 @@ func (t *audioTags) mergeMissing(other audioTags) {
 	}
 	if t.bitDepth == 0 {
 		t.bitDepth = other.bitDepth
+	}
+	if !t.hasReplayGain && other.hasReplayGain {
+		t.replayGainDB = other.replayGainDB
+		t.hasReplayGain = true
 	}
 	if len(t.cover) == 0 && len(other.cover) > 0 {
 		t.cover = other.cover
@@ -240,6 +247,13 @@ func parseID3v2At(r io.Reader, wantCover bool) audioTags {
 			out.trackNo = parseSlashInt(decodeID3Text(payload))
 		case "TPOS", "TPA":
 			out.discNo = parseSlashInt(decodeID3Text(payload))
+		case "TXXX":
+			if k, v, ok := decodeID3TXXX(payload); ok {
+				if db, ok := parseReplayGain(k, v); ok {
+					out.replayGainDB = db
+					out.hasReplayGain = true
+				}
+			}
 		case "APIC", "PIC":
 			if !wantCover {
 				continue
@@ -530,8 +544,57 @@ func applyVorbisComments(buf []byte, out *audioTags) {
 			out.trackNo = parseSlashInt(v)
 		case "DISCNUMBER":
 			out.discNo = parseSlashInt(v)
+		case "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN":
+			if db, ok := parseReplayGain(k, v); ok && (!out.hasReplayGain || strings.EqualFold(strings.TrimSpace(k), "REPLAYGAIN_TRACK_GAIN")) {
+				out.replayGainDB = db
+				out.hasReplayGain = true
+			}
 		}
 	}
+}
+
+func decodeID3TXXX(payload []byte) (key, val string, ok bool) {
+	if len(payload) < 2 {
+		return "", "", false
+	}
+	enc := payload[0]
+	body := payload[1:]
+	var rawK, rawV []byte
+	if enc == 1 || enc == 2 {
+		for i := 0; i+1 < len(body); i += 2 {
+			if body[i] == 0 && body[i+1] == 0 {
+				rawK = body[:i]
+				rawV = body[i+2:]
+				break
+			}
+		}
+	} else {
+		if idx := bytes.IndexByte(body, 0); idx >= 0 {
+			rawK = body[:idx]
+			rawV = body[idx+1:]
+		}
+	}
+	if len(rawK) == 0 || len(rawV) == 0 {
+		return "", "", false
+	}
+	return cleanTagString(decodeID3Text(append([]byte{enc}, rawK...))),
+		cleanTagString(decodeID3Text(append([]byte{enc}, rawV...))),
+		true
+}
+
+func parseReplayGain(key, val string) (float64, bool) {
+	k := strings.ToUpper(strings.TrimSpace(key))
+	if k != "REPLAYGAIN_TRACK_GAIN" && k != "REPLAYGAIN_ALBUM_GAIN" {
+		return 0, false
+	}
+	s := strings.TrimSpace(val)
+	s = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(s), "dB"), "db")
+	s = strings.TrimSpace(strings.TrimSuffix(s, "DB"))
+	db, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(db) || math.IsInf(db, 0) || db < -24 || db > 18 {
+		return 0, false
+	}
+	return db, true
 }
 
 func parseFLACPicture(buf []byte) ([]byte, int) {

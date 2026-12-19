@@ -115,6 +115,49 @@ func (w *waveField) Drop(u, v, radius, strength float32) {
 	w.dirty = true
 }
 
+// BreathePulse injects a wide, low-frequency concentric ring swell centered at
+// (u, v) for Swell's Reset / Breathe sanctuary mode without harsh splash ringing.
+func (w *waveField) BreathePulse(u, v, ringRadius, ringWidth, strength float32) {
+	if ringWidth < 2.0 {
+		ringWidth = 2.0
+	}
+	cx := u * float32(waveW-1)
+	cy := v * float32(waveH-1)
+	outer := int(math.Ceil(float64(ringRadius + ringWidth))) + 1
+	x0 := max(1, int(cx)-outer)
+	x1 := min(waveW-2, int(cx)+outer)
+	y0 := max(1, int(cy)-outer)
+	y1 := min(waveH-2, int(cy)+outer)
+	invW := float32(math.Pi) / ringWidth
+
+	for y := y0; y <= y1; y++ {
+		dy := float32(y) - cy
+		dy2 := dy * dy
+		row := y * waveW
+		for x := x0; x <= x1; x++ {
+			dx := float32(x) - cx
+			d := float32(math.Sqrt(float64(dx*dx + dy2)))
+			delta := float32(math.Abs(float64(d - ringRadius)))
+			if delta >= ringWidth {
+				continue
+			}
+			falloff := 0.5 * (1 + float32(math.Cos(float64(delta*invW))))
+			idx := row + x
+			val := w.curr[idx] + strength*falloff
+			if val > waveMaxRange {
+				val = waveMaxRange
+			} else if val < -waveMaxRange {
+				val = -waveMaxRange
+			}
+			w.curr[idx] = val
+		}
+	}
+	if a := float32(math.Abs(float64(strength))); a > w.energy {
+		w.energy = a
+	}
+	w.dirty = true
+}
+
 // Stroke injects a continuous capsule splat between (u0, v0) and (u1, v1) so fast
 // pointer drags leave an unbroken liquid wake instead of dotted beads.
 func (w *waveField) Stroke(u0, v0, u1, v1, radius, strength float32) {

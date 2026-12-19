@@ -1,17 +1,14 @@
 package main
 
 import (
-	"context"
 	_ "embed"
 	"fmt"
 	"log"
-	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +32,16 @@ var (
 	//go:embed assets/cover_koi.jpg
 	coverKoiJPG []byte
 
-	glassShader = shader.MustCompile(glassSource)
+	glassShaderOnce sync.Once
+	glassShaderInst *shader.Shader
 )
+
+func getGlassShader() *shader.Shader {
+	glassShaderOnce.Do(func() {
+		glassShaderInst = shader.MustCompile(glassSource)
+	})
+	return glassShaderInst
+}
 
 const (
 	defaultWinW = 1280
@@ -44,9 +49,11 @@ const (
 	minWinW     = 760
 	minWinH     = 600
 
-	initialTrackPos = 48 * time.Second // 0:48 / -3:04 (20.7% of 3:52)
-	initialVolume   = 0.58             // 58%
-	maxParallaxUV   = 0.011            // +-1.1% (~14 px at 1280x800)
+	initialVolume       = 0.58 // 58%
+	maxParallaxUV       = 0.011
+	resetDefaultDur     = 3 * time.Minute
+	proPreviewDur       = 3 * time.Minute
+	focusStatsFlushStep = 30 * time.Second
 )
 
 type playerApp struct {
@@ -57,21 +64,30 @@ type playerApp struct {
 	gardenBmp *ui.Bitmap
 
 	// Shader uniform slots (zero allocations per frame).
-	shaderVals  *shader.Values
-	uCardRect   shader.Uniform
-	uRadius     shader.Uniform
-	uParallax   shader.Uniform
-	uWaveGain   shader.Uniform
-	uGlow       shader.Uniform
-	shaderOnCPU bool
+	shaderVals   *shader.Values
+	uCardRect    shader.Uniform
+	uRadius      shader.Uniform
+	uParallax    shader.Uniform
+	uWaveGain    shader.Uniform
+	uGlow        shader.Uniform
+	uThemeTint   shader.Uniform
+	uObsidianCol shader.Uniform
+	uRimTint     shader.Uniform
+	shaderOnCPU  bool
 
 	// Elements & frame loop.
-	root   ui.Element
-	cardEl ui.Element
-	dotsEl ui.Element
-	progEl ui.Element
-	volEl  ui.Element
-	loop   *ui.FrameLoop
+	root       ui.Element
+	cardEl     ui.Element
+	dotsEl     ui.Element
+	progEl     ui.Element
+	volEl      ui.Element
+	densEl     ui.Element
+	warmEl     ui.Element
+	pulseEl    ui.Element
+	bedLvlEl   ui.Element
+	bedToneEl  ui.Element
+	localBedEl ui.Element
+	loop       *ui.FrameLoop
 
 	// 2D wave simulation & damped background parallax.
 	wave              *waveField
@@ -83,59 +99,161 @@ type playerApp struct {
 	lastPtrTime       time.Time
 
 	// Audio-reactive visuals (9-dot indicator + beat raindrop onset detector).
-	bands         [9]float32
-	glow          float32
-	prevBass      float32
-	prevChime     float32
-	bassAvg       float32
-	chimeAvg      float32
-	lastBassDrop  time.Time
-	lastChimeDrop time.Time
-	dropSeq       uint64
-	rng           *rand.Rand
+	bands             [9]float32
+	glow              float32
+	prevBass          float32
+	prevChime         float32
+	bassAvg           float32
+	chimeAvg          float32
+	lastBassDrop      time.Time
+	lastChimeDrop     time.Time
+	lastRainVisual    time.Time
+	lastBreathRipple  time.Time
+	dropSeq           uint64
+	rng               *rand.Rand
+	breathElapsedSec  float64
+	breathPhaseSignal *ui.Signal[string]
+	breathSecSignal   *ui.Signal[string]
 
-	// Library & playback state signals.
-	tracks         []track
-	remoteAlbums   []remoteAlbum
-	tracksRev      *ui.Signal[int]
-	activeAlbum    *ui.Signal[string]
-	savedAlbumKey  string
-	showAlbums        *ui.Signal[bool]
+	// Direction B product & UI state signals.
+	locale            *ui.Signal[string]
+	activeTheme       *ui.Signal[themeID]
+	coreMode          *ui.Signal[coreMode]
+	activeScene       *ui.Signal[int]
+	prevNonResetScene int
+	rightSub          *ui.Signal[rightSubView]
+	resetActive       *ui.Signal[bool]
+	zenMode           *ui.Signal[bool]
+	showLicense       *ui.Signal[bool]
+	timerPickerOpen   *ui.Signal[bool]
+
+	// 3D Sculpt & Dual-Layer Ambient Bed signals + Saved Presets.
+	sculptDensity  *ui.Signal[float64]
+	sculptWarmth   *ui.Signal[float64]
+	sculptPulse    *ui.Signal[float64]
+	bedKind        *ui.Signal[bedKind]
+	bedLevel       *ui.Signal[float64]
+	bedTone        *ui.Signal[float64]
+	bed2Kind       *ui.Signal[bedKind]
+	bed2Level      *ui.Signal[float64]
+	lastBedKind    bedKind
+	lastBedLevel   float64
+	albumBedMix    map[string]albumBedPref
+	albumMixPinned *ui.Signal[bool]
+	presets        []soundscapePreset
+	presetsRev     *ui.Signal[int]
+
+	// Focus Timer, Reset Countdown & Local Stats.
+	timerMin         *ui.Signal[int] // 0 = endless flow, 25/45/60/90 = countdown
+	timerRemaining   *ui.Signal[time.Duration]
+	flowElapsed      *ui.Signal[time.Duration]
+	resetRemaining   *ui.Signal[time.Duration]
+	timerRemExact    time.Duration
+	flowElapsedExact time.Duration
+	resetRemExact    time.Duration
+	previewRemExact  time.Duration
+	lastClockAt      time.Time
+	bgClockStop      chan struct{}
+	licenseWatchStop chan struct{}
+	rhythmID         *ui.Signal[string]
+	dailyFocusSec    map[string]int
+	sceneFocusSec    map[string]int
+	sceneFocusAccum  map[string]float64
+	totalSessions       int
+	statsRev            *ui.Signal[int]
+	focusAccumSec       float64
+	focusSaveAccum      float64
+	traySyncCount       int
+	lastSyncedTrayTitle string
+
+	// Cold-launch URL / file events arriving before UI context mounts (strict FIFO order).
+	pendingMu        sync.Mutex
+	pendingLaunches  []pendingLaunchEvent
+	drainingLaunches bool
+
+	// Transparent licensing & 3-min non-blocking Pro contextual preview.
+	licenseTierSig    *ui.Signal[licenseTier]
+	trialDaysLeft     *ui.Signal[int]
+	trialEligible     *ui.Signal[bool]
+	trialStartedUnix  int64
+	licenseKey        string
+	licenseInput      *ui.Signal[string]
+	licenseStatusMsg  *ui.Signal[string]
+	licenseCheckAccum float64
+	previewFeature    *ui.Signal[string]
+	previewRemaining  *ui.Signal[time.Duration]
+	committed         committedProfile
+	nowFn             func() time.Time
+
+	// Local Library state signals (100% pure local + built-in Garden Hours).
+	tracks            []track
+	tracksRev         *ui.Signal[int]
+	activeAlbum       *ui.Signal[string]
 	enteredFromAlbums *ui.Signal[bool]
-	albumFilter       *ui.Signal[string] // "" = all albums, else an iTunes catalog name
-	loadingMsg     *ui.Signal[string]
-	currentIdx     *ui.Signal[int]
-	playing        *ui.Signal[bool]
-	position       *ui.Signal[time.Duration]
-	duration       *ui.Signal[time.Duration]
-	volume         *ui.Signal[float64]
-	muted          *ui.Signal[bool]
-	lastVolume     float64
-	draggingProg   bool
-	draggingVol    bool
-	hoverProg      bool
-	hoverVol       bool
-	dropHover      *ui.Signal[bool]
-	libraryPath    string
-	libraryFolders []string
-	covers         *coverCache
-	itunes         *itunesClient
-	playSeq        uint64
-	catalogStarted bool
+	loadingMsg        *ui.Signal[string]
+	currentIdx        *ui.Signal[int]
+	playing           *ui.Signal[bool]
+	position          *ui.Signal[time.Duration]
+	duration          *ui.Signal[time.Duration]
+	volume            *ui.Signal[float64]
+	muted             *ui.Signal[bool]
+	lastVolume        float64
+	draggingProg      bool
+	draggingVol       bool
+	draggingSlider    string
+	hoverProg         bool
+	hoverVol          bool
+	dropHover         *ui.Signal[bool]
+	libraryPath       string
+	statePath         string
+	libraryFolders    []string
+	covers            *coverCache
 
-	// Active audio stream (nil until user plays or seeks a live audio session).
-	audioMu       sync.Mutex
-	audioPlayer   *audio.Player
-	audioMeter    *meteringDecoder
-	audioFile     *os.File
-	audioTrackIdx int
-	audioGen      uint64
-	releaseNP     func()
+	// Audio Engine v2 unified three-track mixer bus.
+	audioMu      sync.Mutex
+	synth        *endlessSoundscape
+	bedSynth     *ambientBedSynth
+	mixerBus     *mixerBusDecoder
+	audioMeter   *meteringDecoder
+	audioPly     *audio.Player
+	audioTrackID string
+	audioGen     uint64
 
-	// Disable real OS audio output during headless tests/renders.
-	headless    bool
-	forceShader bool
-	freezeTick  bool
+	// System Menu Bar / Tray.
+	tray *swellTray
+
+	// Disable real OS audio / tray side effects during headless tests/renders.
+	headless           bool
+	asyncImportInTests bool
+	forceShader        bool
+	freezeTick         bool
+}
+
+type launchEventKind int
+
+const (
+	launchEventURL launchEventKind = iota
+	launchEventFile
+)
+
+type pendingLaunchEvent struct {
+	kind  launchEventKind
+	value string
+}
+
+// committedProfile holds the user's persisted preferences separately from
+// temporary 3-minute Free Pro preview selections.
+type committedProfile struct {
+	scene     int
+	density   float64
+	warmth    float64
+	pulse     float64
+	bedKind   bedKind
+	bedLevel  float64
+	bedTone   float64
+	bed2Kind  bedKind
+	bed2Level float64
+	theme     themeID
 }
 
 func mustBitmap(data []byte) *ui.Bitmap {
@@ -220,48 +338,1185 @@ func newPlayerApp(headless bool) *playerApp {
 	}
 
 	libPath := ""
-	cacheDir := ""
+	stPath := ""
 	if !headless {
+		cleanupLegacyITunesCache()
 		libPath = defaultLibraryPath()
-		cacheDir = defaultITunesCacheDir()
+		stPath = defaultStatePath()
+	}
+
+	st := loadAppState(stPath)
+	if st.DailyFocusSec == nil {
+		st.DailyFocusSec = map[string]int{}
+	}
+	if st.SceneFocusSec == nil {
+		st.SceneFocusSec = map[string]int{}
+	}
+	if st.AlbumBedMix == nil {
+		st.AlbumBedMix = map[string]albumBedPref{}
+	}
+	tier, trialDays := st.effectiveTier(time.Now())
+
+	synth := newEndlessSoundscape(st.ActiveScene, st.Density, st.Warmth, st.Pulse)
+	bedSynth := newAmbientBedSynth(st.BedKind, st.BedLevel, st.BedTone)
+	bedSynth.ConfigureSecondary(st.Bed2Kind, st.Bed2Level)
+	mixerBus := newMixerBusDecoder(synth, bedSynth, st.CoreMode)
+
+	initTimerRem := time.Duration(st.TimerMin) * time.Minute
+	if initTimerRem <= 0 {
+		initTimerRem = 45 * time.Minute
 	}
 
 	a := &playerApp{
-		gardenBmp:     garden,
-		shaderVals:    glassShader.NewValues(),
-		uCardRect:     glassShader.Uniform("CardRect"),
-		uRadius:       glassShader.Uniform("Radius"),
-		uParallax:     glassShader.Uniform("Parallax"),
-		uWaveGain:     glassShader.Uniform("WaveGain"),
-		uGlow:         glassShader.Uniform("Glow"),
-		wave:          newWaveField(),
-		rng:           rand.New(rand.NewPCG(0x57e11, 0x2026)),
-		tracks:        initialTracks,
-		tracksRev:     ui.NewSignal(0),
+		gardenBmp:         garden,
+		wave:              newWaveField(),
+		rng:               rand.New(rand.NewPCG(0x57e11, 0x2026)),
+		breathPhaseSignal: ui.NewSignal("Inhale"),
+		breathSecSignal:   ui.NewSignal("4s · 4-4-6"),
+
+		locale:            ui.NewSignal(st.Locale),
+		activeTheme:       ui.NewSignal(st.Theme),
+		coreMode:          ui.NewSignal(st.CoreMode),
+		activeScene:       ui.NewSignal(st.ActiveScene),
+		prevNonResetScene: st.ActiveScene,
+		rightSub:          ui.NewSignal(subViewMain),
+		resetActive:       ui.NewSignal(false),
+		zenMode:           ui.NewSignal(false),
+		showLicense:       ui.NewSignal(false),
+		timerPickerOpen:   ui.NewSignal(false),
+
+		sculptDensity:  ui.NewSignal(st.Density),
+		sculptWarmth:   ui.NewSignal(st.Warmth),
+		sculptPulse:    ui.NewSignal(st.Pulse),
+		bedKind:        ui.NewSignal(st.BedKind),
+		bedLevel:       ui.NewSignal(st.BedLevel),
+		bedTone:        ui.NewSignal(st.BedTone),
+		bed2Kind:       ui.NewSignal(st.Bed2Kind),
+		bed2Level:      ui.NewSignal(st.Bed2Level),
+		lastBedKind:    bedRain,
+		lastBedLevel:   max(st.BedLevel, 0.22),
+		albumBedMix:    st.AlbumBedMix,
+		albumMixPinned: ui.NewSignal(false),
+		presets:        append([]soundscapePreset(nil), st.Presets...),
+		presetsRev:     ui.NewSignal(0),
+
+		timerMin:         ui.NewSignal(st.TimerMin),
+		timerRemaining:   ui.NewSignal(initTimerRem),
+		flowElapsed:      ui.NewSignal(time.Duration(0)),
+		resetRemaining:   ui.NewSignal(resetDefaultDur),
+		timerRemExact:    initTimerRem,
+		flowElapsedExact: 0,
+		resetRemExact:    resetDefaultDur,
+		previewRemExact:  0,
+		rhythmID:         ui.NewSignal(st.Rhythm),
+		dailyFocusSec:    st.DailyFocusSec,
+		sceneFocusSec:    st.SceneFocusSec,
+		sceneFocusAccum:  map[string]float64{},
+		totalSessions:    st.TotalSessions,
+		statsRev:         ui.NewSignal(0),
+
+		licenseTierSig:   ui.NewSignal(tier),
+		trialDaysLeft:    ui.NewSignal(trialDays),
+		trialEligible:    ui.NewSignal(tier == tierFree && st.TrialStartedUnix == 0),
+		trialStartedUnix: st.TrialStartedUnix,
+		licenseKey:       st.LicenseKey,
+		licenseInput:     ui.NewSignal(""),
+		licenseStatusMsg: ui.NewSignal(""),
+		previewFeature:   ui.NewSignal(""),
+		previewRemaining: ui.NewSignal(time.Duration(0)),
+		committed: committedProfile{
+			scene:     st.ActiveScene,
+			density:   st.Density,
+			warmth:    st.Warmth,
+			pulse:     st.Pulse,
+			bedKind:   st.BedKind,
+			bedLevel:  st.BedLevel,
+			bedTone:   st.BedTone,
+			bed2Kind:  st.Bed2Kind,
+			bed2Level: st.Bed2Level,
+			theme:     st.Theme,
+		},
+
+		tracks:            initialTracks,
+		tracksRev:         ui.NewSignal(0),
 		activeAlbum:       ui.NewSignal(builtinAlbumKey),
-		showAlbums:        ui.NewSignal(false),
 		enteredFromAlbums: ui.NewSignal(false),
-		albumFilter:       ui.NewSignal(""),
-		loadingMsg:    ui.NewSignal(""),
-		currentIdx:    ui.NewSignal(0),
-		playing:       ui.NewSignal(false),
-		position:      ui.NewSignal(initialTrackPos),
-		duration:      ui.NewSignal(initialTracks[0].duration),
-		volume:        ui.NewSignal(initialVolume),
-		muted:         ui.NewSignal(false),
-		lastVolume:    initialVolume,
-		dropHover:     ui.NewSignal(false),
-		libraryPath:   libPath,
-		covers:        newCoverCache(),
-		itunes:        newITunesClient(itunesBaseURL, cacheDir),
-		audioTrackIdx: -1,
-		headless:      headless,
+		loadingMsg:        ui.NewSignal(""),
+		currentIdx:        ui.NewSignal(0),
+		playing:           ui.NewSignal(false),
+		position:          ui.NewSignal(time.Duration(0)),
+		duration:          ui.NewSignal(initialTracks[0].duration),
+		volume:            ui.NewSignal(initialVolume),
+		muted:             ui.NewSignal(false),
+		lastVolume:        initialVolume,
+		dropHover:         ui.NewSignal(false),
+		libraryPath:       libPath,
+		statePath:         stPath,
+		covers:            newCoverCache(),
+
+		synth:    synth,
+		bedSynth: bedSynth,
+		mixerBus: mixerBus,
+		headless: headless,
+	}
+	if st.BedKind != bedOff {
+		a.lastBedKind = st.BedKind
 	}
 	if libPath != "" {
 		a.loadLibrary()
 	}
+	a.syncAlbumPinFlag()
 	return a
 }
+
+func (a *playerApp) now() time.Time {
+	if a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
+}
+
+func (a *playerApp) currentStoredLicenseState() storedAppState {
+	return storedAppState{
+		TrialStartedUnix: a.trialStartedUnix,
+		LicenseKey:       a.licenseKey,
+	}
+}
+
+func (a *playerApp) isProFeatureActive() bool {
+	sc := a.activeScene.Peek()
+	if sc >= 4 {
+		sc = a.prevNonResetScene
+	}
+	if sc >= 0 && sc < 4 {
+		spec := soundscapes[sc]
+		if spec.pro {
+			return true
+		}
+		if math.Abs(a.sculptDensity.Peek()-spec.baseDensity) > 1e-4 ||
+			math.Abs(a.sculptWarmth.Peek()-spec.baseWarmth) > 1e-4 ||
+			math.Abs(a.sculptPulse.Peek()-spec.basePulse) > 1e-4 {
+			return true
+		}
+	}
+	if bedIsPro(a.bedKind.Peek()) || a.bed2Kind.Peek() != bedOff {
+		return true
+	}
+	if themeByID(a.activeTheme.Peek()).pro {
+		return true
+	}
+	return false
+}
+
+// syncCommittedFromCurrent updates the persisted baseline profile. For Pro users,
+// every live setting commits; for Free users, only Free-eligible settings commit
+// so temporary Pro preview states can never leak across restarts.
+func (a *playerApp) syncCommittedFromCurrent(pro bool) {
+	sc := a.activeScene.Peek()
+	if sc < 0 || sc >= 4 {
+		sc = a.prevNonResetScene
+	}
+	if sc < 0 || sc >= 4 {
+		sc = 1
+	}
+	if pro {
+		a.committed = committedProfile{
+			scene:     sc,
+			density:   a.sculptDensity.Peek(),
+			warmth:    a.sculptWarmth.Peek(),
+			pulse:     a.sculptPulse.Peek(),
+			bedKind:   a.bedKind.Peek(),
+			bedLevel:  a.bedLevel.Peek(),
+			bedTone:   a.bedTone.Peek(),
+			bed2Kind:  a.bed2Kind.Peek(),
+			bed2Level: a.bed2Level.Peek(),
+			theme:     a.activeTheme.Peek(),
+		}
+		return
+	}
+	if !soundscapes[sc].pro {
+		spec := soundscapes[sc]
+		a.committed.scene = sc
+		a.committed.density = spec.baseDensity
+		a.committed.warmth = spec.baseWarmth
+		a.committed.pulse = spec.basePulse
+	}
+	if !bedIsPro(a.bedKind.Peek()) {
+		a.committed.bedKind = a.bedKind.Peek()
+		a.committed.bedLevel = a.bedLevel.Peek()
+		a.committed.bedTone = a.bedTone.Peek()
+	}
+	a.committed.bed2Kind = bedOff
+	a.committed.bed2Level = 0
+	if !themeByID(a.activeTheme.Peek()).pro {
+		a.committed.theme = a.activeTheme.Peek()
+	}
+}
+
+func (a *playerApp) persistState() {
+	if a.statePath == "" {
+		return
+	}
+	pro := a.licenseTierSig.Peek() != tierFree
+	a.syncCommittedFromCurrent(pro)
+	prof := a.committed
+	albumMix := make(map[string]albumBedPref, len(a.albumBedMix))
+	for k, pref := range a.albumBedMix {
+		if pro {
+			albumMix[k] = pref
+		} else {
+			albumMix[k] = sanitizeAlbumBedForFree(pref)
+		}
+	}
+	st := storedAppState{
+		Version:          appStateVersion,
+		Locale:           a.locale.Peek(),
+		Theme:            prof.theme,
+		CoreMode:         a.coreMode.Peek(),
+		ActiveScene:      prof.scene,
+		Density:          prof.density,
+		Warmth:           prof.warmth,
+		Pulse:            prof.pulse,
+		BedKind:          prof.bedKind,
+		BedLevel:         prof.bedLevel,
+		BedTone:          prof.bedTone,
+		Bed2Kind:         prof.bed2Kind,
+		Bed2Level:        prof.bed2Level,
+		Presets:          append([]soundscapePreset(nil), a.presets...),
+		TimerMin:         a.timerMin.Peek(),
+		Rhythm:           a.rhythmID.Peek(),
+		AlbumBedMix:      albumMix,
+		DailyFocusSec:    a.dailyFocusSec,
+		SceneFocusSec:    a.sceneFocusSec,
+		TotalSessions:    a.totalSessions,
+		TrialStartedUnix: a.trialStartedUnix,
+		LicenseKey:       a.licenseKey,
+	}
+	if !pro {
+		st.sanitizeForFreeTier()
+	}
+	_ = saveAppState(a.statePath, st)
+}
+
+func (a *playerApp) refreshLicenseState(now time.Time) bool {
+	if now.IsZero() {
+		now = a.now()
+	}
+	prevTier := a.licenseTierSig.Peek()
+	prevDays := a.trialDaysLeft.Peek()
+	tier, days := a.currentStoredLicenseState().effectiveTier(now)
+	eligible := tier == tierFree && a.trialStartedUnix == 0
+
+	changed := tier != prevTier || days != prevDays || a.trialEligible.Peek() != eligible
+	if tier != prevTier {
+		a.licenseTierSig.Set(tier)
+	}
+	if days != prevDays {
+		a.trialDaysLeft.Set(days)
+	}
+	if a.trialEligible.Peek() != eligible {
+		a.trialEligible.Set(eligible)
+	}
+
+	if prevTier != tierFree && tier == tierFree {
+		a.enforceFreeEntitlements()
+		if a.isZH(false) {
+			a.licenseStatusMsg.Set("Pro 授权或体验已到期，已平滑切换回免费版")
+		} else {
+			a.licenseStatusMsg.Set("Pro license or trial expired — smoothly returned to Free")
+		}
+		a.persistState()
+		a.syncTray()
+	} else if changed {
+		a.syncTray()
+	}
+	return tier != tierFree
+}
+
+func (a *playerApp) hasProAccess(tracked bool) bool {
+	if tracked {
+		return a.licenseTierSig.Get() != tierFree
+	}
+	return a.refreshLicenseState(a.now())
+}
+
+func (a *playerApp) clearProPreviewState() {
+	a.previewFeature.Set("")
+	a.previewRemExact = 0
+	a.previewRemaining.Set(0)
+}
+
+func (a *playerApp) startSevenDayTrial() {
+	a.refreshLicenseState(a.now())
+	curTier := a.licenseTierSig.Peek()
+	if curTier == tierAnnual || curTier == tierLifetime || curTier == tierTrial {
+		return
+	}
+	if a.trialStartedUnix > 0 {
+		a.trialEligible.Set(false)
+		if a.isZH(false) {
+			a.licenseStatusMsg.Set("7 天体验已使用过，可继续免费使用或激活 Pro 密钥")
+		} else {
+			a.licenseStatusMsg.Set("Your 7-day trial has already been used — continue on Free or activate a Pro key")
+		}
+		return
+	}
+	a.trialStartedUnix = a.now().Unix()
+	a.licenseTierSig.Set(tierTrial)
+	a.trialDaysLeft.Set(7)
+	a.trialEligible.Set(false)
+	a.clearProPreviewState()
+	a.syncCommittedFromCurrent(true)
+	if a.isZH(false) {
+		a.licenseStatusMsg.Set("已开启 7 天免绑卡 Pro 体验，到期自动平滑回免费版")
+	} else {
+		a.licenseStatusMsg.Set("7-day Pro trial active — no card required, auto-downgrades to Free")
+	}
+	a.persistState()
+	a.syncTray()
+}
+
+func (a *playerApp) activateLicenseKey(rawKey string) error {
+	payload, err := verifyLicenseKey(rawKey, a.now())
+	if err != nil {
+		if a.isZH(false) {
+			a.licenseStatusMsg.Set("密钥校验失败，请检查 SWELL-V1-... 激活码")
+		} else {
+			a.licenseStatusMsg.Set("Invalid license key — check your SWELL-V1-... code")
+		}
+		return err
+	}
+	a.licenseKey = strings.TrimSpace(rawKey)
+	a.licenseTierSig.Set(payload.Tier)
+	a.trialDaysLeft.Set(0)
+	a.trialEligible.Set(false)
+	a.clearProPreviewState()
+	a.syncCommittedFromCurrent(true)
+	if a.isZH(false) {
+		a.licenseStatusMsg.Set("离线授权已激活 · 感谢支持 Swell")
+	} else {
+		a.licenseStatusMsg.Set("Offline license verified — thank you for supporting Swell")
+	}
+	a.persistState()
+	a.syncTray()
+	return nil
+}
+
+func (a *playerApp) triggerProPreview(label string) {
+	if a.hasProAccess(false) {
+		return
+	}
+	if a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+		a.previewRemExact = proPreviewDur
+		a.previewRemaining.Set(proPreviewDur)
+	}
+	a.previewFeature.Set(label)
+}
+
+func (a *playerApp) enforceFreeEntitlements() {
+	a.clearProPreviewState()
+
+	if a.committed.scene < 0 || a.committed.scene >= 4 || soundscapes[a.committed.scene].pro {
+		a.committed.scene = 1 // Deep Work (Free)
+	}
+	base := soundscapes[a.committed.scene]
+	a.committed.density = base.baseDensity
+	a.committed.warmth = base.baseWarmth
+	a.committed.pulse = base.basePulse
+	if bedIsPro(a.committed.bedKind) {
+		a.committed.bedKind = bedRain
+	}
+	a.committed.bed2Kind = bedOff
+	a.committed.bed2Level = 0
+	if themeByID(a.committed.theme).pro {
+		a.committed.theme = themeKaresansui
+	}
+
+	a.prevNonResetScene = a.committed.scene
+	if !a.resetActive.Peek() {
+		curSc := a.activeScene.Peek()
+		if curSc < 0 || curSc >= 4 || soundscapes[curSc].pro {
+			a.activeScene.Set(a.committed.scene)
+			a.synth.SetScene(a.committed.scene)
+		}
+	}
+
+	// Always restore Sculpt sliders to the active Free soundscape's base recipe.
+	activeSc := a.activeScene.Peek()
+	if activeSc < 0 || activeSc >= 4 {
+		activeSc = a.committed.scene
+	}
+	spec := soundscapes[activeSc]
+	a.sculptDensity.Set(spec.baseDensity)
+	a.sculptWarmth.Set(spec.baseWarmth)
+	a.sculptPulse.Set(spec.basePulse)
+	a.synth.SetSculpt(spec.baseDensity, spec.baseWarmth, spec.basePulse)
+
+	if bedIsPro(a.bedKind.Peek()) {
+		a.bedKind.Set(a.committed.bedKind)
+		a.bedLevel.Set(a.committed.bedLevel)
+		a.bedTone.Set(a.committed.bedTone)
+		a.bedSynth.Configure(a.committed.bedKind, a.committed.bedLevel, a.committed.bedTone)
+	}
+	if bedIsPro(a.lastBedKind) {
+		a.lastBedKind = bedRain
+	}
+	if a.bed2Kind.Peek() != bedOff || a.bed2Level.Peek() != 0 {
+		a.bed2Kind.Set(bedOff)
+		a.bed2Level.Set(0)
+		a.bedSynth.ConfigureSecondary(bedOff, 0)
+	}
+	if themeByID(a.activeTheme.Peek()).pro {
+		a.activeTheme.Set(a.committed.theme)
+	}
+	for k, pref := range a.albumBedMix {
+		a.albumBedMix[k] = sanitizeAlbumBedForFree(pref)
+	}
+
+	a.repaintSculptSliders()
+	a.syncNowPlaying()
+	a.syncTray()
+	if a.root.Valid() {
+		a.root.Repaint()
+	}
+}
+
+func (a *playerApp) endProPreview() {
+	if a.hasProAccess(false) {
+		a.clearProPreviewState()
+		return
+	}
+	a.enforceFreeEntitlements()
+}
+
+func (a *playerApp) toggleLocale() {
+	if a.locale.Peek() == "zh" {
+		a.locale.Set("en")
+	} else {
+		a.locale.Set("zh")
+	}
+	a.persistState()
+	a.syncTray()
+}
+
+func (a *playerApp) setTheme(id themeID) {
+	ts := themeByID(id)
+	a.activeTheme.Set(ts.id)
+	if ts.pro && !a.hasProAccess(false) {
+		a.triggerProPreview(themeDisplayName(ts, a.isZH(false)))
+	} else if !a.hasProAccess(false) && !a.isProFeatureActive() {
+		a.clearProPreviewState()
+	}
+	a.persistState()
+	if a.root.Valid() {
+		a.root.Repaint()
+	}
+}
+
+// ---------- Dual-Core Mode, Soundscapes, Sculpt & Ambient Bed ----------
+
+func (a *playerApp) setCoreMode(mode coreMode) {
+	if a.resetActive.Peek() {
+		a.exitResetMode(false)
+	}
+	if a.coreMode.Peek() == mode {
+		if mode == modeLibrary && a.rightSub.Peek() == subViewSculpt {
+			a.rightSub.Set(subViewMain)
+		}
+		return
+	}
+	a.coreMode.Set(mode)
+	a.timerPickerOpen.Set(false)
+	a.rightSub.Set(subViewMain)
+	a.mixerBus.SetMode(mode)
+
+	if mode == modeLibrary {
+		a.applyAlbumBedMixIfPinned()
+		if err := a.syncLocalTrackToMixer(a.currentIdx.Peek(), a.position.Peek()); err != nil && a.playing.Peek() {
+			a.handleLocalLoadError(a.currentTrack(false), err)
+		}
+	} else {
+		a.audioMu.Lock()
+		a.audioGen++
+		a.audioMu.Unlock()
+	}
+	if !a.reduceMotion() {
+		a.wave.Drop(0.58, 0.56, 7.6, -0.44)
+	}
+	a.persistState()
+	a.syncNowPlaying()
+	a.syncTray()
+	a.wake()
+}
+
+func (a *playerApp) selectSoundscape(idx int, autoplay bool) {
+	if idx < 0 || idx >= len(soundscapes) {
+		return
+	}
+	sc := soundscapes[idx]
+	if sc.isReset {
+		a.enterResetMode()
+		return
+	}
+	if a.resetActive.Peek() {
+		a.exitResetMode(false)
+	}
+	if a.coreMode.Peek() != modeSoundscape {
+		a.coreMode.Set(modeSoundscape)
+		a.mixerBus.SetMode(modeSoundscape)
+	}
+	a.activeScene.Set(idx)
+	a.prevNonResetScene = idx
+	a.sculptDensity.Set(sc.baseDensity)
+	a.sculptWarmth.Set(sc.baseWarmth)
+	a.sculptPulse.Set(sc.basePulse)
+	a.synth.SetScene(idx)
+	a.synth.SetSculpt(sc.baseDensity, sc.baseWarmth, sc.basePulse)
+
+	if sc.pro && !a.hasProAccess(false) {
+		a.triggerProPreview(sceneDisplayName(sc, a.isZH(false)))
+	} else if !a.hasProAccess(false) && !a.isProFeatureActive() {
+		a.clearProPreviewState()
+	}
+
+	if !a.reduceMotion() {
+		a.wave.Drop(0.62, 0.58, 8.0, -0.50)
+	}
+	a.persistState()
+	if autoplay && !a.playing.Peek() {
+		a.play()
+	} else {
+		a.syncNowPlaying()
+		a.syncTray()
+		a.wake()
+	}
+}
+
+func (a *playerApp) cycleSoundscape(delta int) {
+	cur := a.activeScene.Peek()
+	if cur >= 4 {
+		cur = a.prevNonResetScene
+	}
+	next := (cur + delta + 4) % 4
+	a.selectSoundscape(next, a.playing.Peek())
+}
+
+func (a *playerApp) setSculpt(density, warmth, pulse float64) {
+	density = clampF64(density, 0, 1)
+	warmth = clampF64(warmth, 0, 1)
+	pulse = clampF64(pulse, 0, 1)
+	a.sculptDensity.Set(density)
+	a.sculptWarmth.Set(warmth)
+	a.sculptPulse.Set(pulse)
+	a.synth.SetSculpt(density, warmth, pulse)
+	if !a.hasProAccess(false) {
+		idx := a.activeScene.Peek()
+		custom := false
+		if idx >= 0 && idx < 4 {
+			sc := soundscapes[idx]
+			custom = math.Abs(density-sc.baseDensity) > 1e-4 ||
+				math.Abs(warmth-sc.baseWarmth) > 1e-4 ||
+				math.Abs(pulse-sc.basePulse) > 1e-4
+		}
+		if custom {
+			a.triggerProPreview(a.tr(false).secSculpt)
+		} else if !a.isProFeatureActive() {
+			a.clearProPreviewState()
+		}
+	}
+	if !a.reduceMotion() {
+		a.wave.Drop(0.60, 0.62, 5.2, -0.24)
+		a.wake()
+	}
+	a.repaintSculptSliders()
+	a.persistState()
+}
+
+func (a *playerApp) resetSculptDefaults() {
+	idx := a.activeScene.Peek()
+	if idx < 0 || idx >= len(soundscapes) {
+		idx = 1
+	}
+	sc := soundscapes[idx]
+	a.sculptDensity.Set(sc.baseDensity)
+	a.sculptWarmth.Set(sc.baseWarmth)
+	a.sculptPulse.Set(sc.basePulse)
+	a.synth.SetSculpt(sc.baseDensity, sc.baseWarmth, sc.basePulse)
+	if !a.hasProAccess(false) && !a.isProFeatureActive() {
+		a.clearProPreviewState()
+	}
+	a.repaintSculptSliders()
+	a.persistState()
+}
+
+func (a *playerApp) setBedKind(k bedKind) {
+	pro := a.hasProAccess(false)
+	a.bedKind.Set(k)
+	if k != bedOff {
+		if !bedIsPro(k) || pro {
+			a.lastBedKind = k
+		}
+		if a.bedLevel.Peek() <= 0.01 {
+			lvl := a.lastBedLevel
+			if lvl <= 0.01 {
+				lvl = 0.22
+			}
+			a.bedLevel.Set(lvl)
+		}
+	}
+	a.bedSynth.Configure(k, a.bedLevel.Peek(), a.bedTone.Peek())
+	if bedIsPro(k) && !pro {
+		a.triggerProPreview(bedDisplayName(k, a.isZH(false)))
+	} else if !pro && !a.isProFeatureActive() {
+		a.clearProPreviewState()
+	}
+	a.updatePinnedAlbumBedIfNeeded()
+	a.repaintSculptSliders()
+	a.persistState()
+	a.syncTray()
+	if !a.reduceMotion() {
+		a.wave.Drop(0.68, 0.68, 5.6, -0.28)
+		a.wake()
+	}
+}
+
+func (a *playerApp) setBedLevel(v float64) {
+	v = clampF64(v, 0, 1)
+	pro := a.hasProAccess(false)
+	a.bedLevel.Set(v)
+	if v > 0.01 {
+		a.lastBedLevel = v
+		if a.bedKind.Peek() == bedOff {
+			k := a.lastBedKind
+			if k == bedOff || (bedIsPro(k) && !pro) {
+				k = bedRain
+			}
+			a.bedKind.Set(k)
+		}
+	}
+	curBed := a.bedKind.Peek()
+	if bedIsPro(curBed) && !pro {
+		a.triggerProPreview(bedDisplayName(curBed, a.isZH(false)))
+	}
+	a.bedSynth.Configure(curBed, v, a.bedTone.Peek())
+	a.updatePinnedAlbumBedIfNeeded()
+	a.repaintSculptSliders()
+	a.persistState()
+	a.syncTray()
+}
+
+func (a *playerApp) setBedTone(v float64) {
+	v = clampF64(v, 0, 1)
+	a.bedTone.Set(v)
+	a.bedSynth.Configure(a.bedKind.Peek(), a.bedLevel.Peek(), v)
+	a.updatePinnedAlbumBedIfNeeded()
+	a.repaintSculptSliders()
+	a.persistState()
+}
+
+func (a *playerApp) setBed2Kind(k bedKind) {
+	a.bed2Kind.Set(k)
+	lvl := a.bed2Level.Peek()
+	if k == bedOff {
+		lvl = 0
+		a.bed2Level.Set(0)
+	} else if lvl <= 0.01 {
+		lvl = 0.14
+		a.bed2Level.Set(lvl)
+	}
+	a.bedSynth.ConfigureSecondary(k, lvl)
+	if k != bedOff && !a.hasProAccess(false) {
+		a.triggerProPreview(bedDisplayName(k, a.isZH(false)))
+	} else if !a.hasProAccess(false) && !a.isProFeatureActive() {
+		a.clearProPreviewState()
+	}
+	a.updatePinnedAlbumBedIfNeeded()
+	a.persistState()
+}
+
+func (a *playerApp) setBed2Level(v float64) {
+	v = clampF64(v, 0, 1)
+	a.bed2Level.Set(v)
+	a.bedSynth.ConfigureSecondary(a.bed2Kind.Peek(), v)
+	a.updatePinnedAlbumBedIfNeeded()
+	a.persistState()
+}
+
+func (a *playerApp) cycleSecondaryBed() {
+	order := []bedKind{bedOff, bedEmber, bedWind, bedStream, bedBrown, bedPink, bedRain}
+	cur := a.bed2Kind.Peek()
+	primary := a.bedKind.Peek()
+	idx := slices.Index(order, cur)
+	if idx < 0 {
+		idx = 0
+	}
+	for step := 1; step <= len(order); step++ {
+		cand := order[(idx+step)%len(order)]
+		if cand == bedOff || cand != primary {
+			a.setBed2Kind(cand)
+			return
+		}
+	}
+}
+
+func (a *playerApp) currentPresetSnapshot(name string) soundscapePreset {
+	idx := a.activeScene.Peek()
+	if idx < 0 || idx >= 4 {
+		idx = a.prevNonResetScene
+	}
+	sc := soundscapes[idx]
+	if name == "" {
+		zh := a.isZH(false)
+		name = sceneDisplayName(sc, zh)
+		if b := a.bedKind.Peek(); b != bedOff {
+			name += " · " + bedDisplayName(b, zh)
+		}
+	}
+	bed1 := a.bedKind.Peek()
+	bed1Lvl := a.bedLevel.Peek()
+	if bed1 == bedOff {
+		bed1Lvl = 0
+	}
+	bed2 := a.bed2Kind.Peek()
+	bed2Lvl := a.bed2Level.Peek()
+	if bed2 == bedOff {
+		bed2Lvl = 0
+	}
+	return soundscapePreset{
+		Version:  1,
+		Name:     name,
+		SceneID:  sc.id,
+		Density:  a.sculptDensity.Peek(),
+		Warmth:   a.sculptWarmth.Peek(),
+		Pulse:    a.sculptPulse.Peek(),
+		BedKind:  bed1,
+		BedLevel: bed1Lvl,
+		BedTone:  a.bedTone.Peek(),
+		Bed2Kind: bed2,
+		Bed2Lvl:  bed2Lvl,
+		Theme:    a.activeTheme.Peek(),
+	}
+}
+
+func (a *playerApp) saveCurrentPreset(name string) {
+	p := a.currentPresetSnapshot(name)
+	// Replace if same name exists, else append (keep up to 6 concise slots).
+	updated := false
+	for i := range a.presets {
+		if a.presets[i].Name == p.Name {
+			a.presets[i] = p
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		if len(a.presets) >= 6 {
+			a.presets = append(a.presets[1:], p)
+		} else {
+			a.presets = append(a.presets, p)
+		}
+	}
+	a.presetsRev.Update(func(n int) int { return n + 1 })
+	a.persistState()
+	if a.c != nil {
+		if a.isZH(false) {
+			a.c.Toast("已保存声景配方：" + p.Name)
+		} else {
+			a.c.Toast("Saved recipe: " + p.Name)
+		}
+	}
+}
+
+func (a *playerApp) applyPreset(p soundscapePreset) {
+	if idx := sceneIndexByID(p.SceneID); idx >= 0 && idx < 4 {
+		a.selectSoundscape(idx, a.playing.Peek())
+	}
+	a.setSculpt(p.Density, p.Warmth, p.Pulse)
+	a.setBedTone(p.BedTone)
+	if p.BedKind == "" || p.BedKind == bedOff {
+		a.setBedKind(bedOff)
+	} else {
+		a.setBedKind(p.BedKind)
+		a.setBedLevel(p.BedLevel)
+	}
+	if p.Bed2Kind == "" || p.Bed2Kind == bedOff {
+		a.setBed2Kind(bedOff)
+	} else {
+		a.setBed2Kind(p.Bed2Kind)
+		a.setBed2Level(p.Bed2Lvl)
+	}
+	if p.Theme != "" {
+		a.setTheme(p.Theme)
+	}
+}
+
+func (a *playerApp) exportPresetDialog() {
+	if a.win == nil {
+		return
+	}
+	snap := a.currentPresetSnapshot("")
+	go func() {
+		defPath := snap.SceneID + ".swellpreset"
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			defPath = filepath.Join(home, "Desktop", defPath)
+		}
+		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      a.win,
+			Title:       "Export Swell Soundscape Preset",
+			DefaultPath: defPath,
+			Filters: []mygo.FileFilter{{
+				Name:       "Swell Preset",
+				Extensions: []string{"swellpreset"},
+			}},
+		})
+		if err != nil || dst == "" {
+			return
+		}
+		if err := savePresetFile(dst, snap); err != nil {
+			if a.c != nil {
+				a.c.Post(func() { a.c.Toast("Export failed: " + err.Error()) })
+			}
+			return
+		}
+		if a.c != nil {
+			a.c.Post(func() { a.c.Toast("Exported " + filepath.Base(dst)) })
+		}
+	}()
+}
+
+func (a *playerApp) importPresetFile(path string) bool {
+	if strings.ToLower(filepath.Ext(path)) != ".swellpreset" {
+		return false
+	}
+	p, err := loadPresetFile(path)
+	if err != nil {
+		return false
+	}
+	a.applyPreset(p)
+	a.saveCurrentPreset(p.Name)
+	return true
+}
+
+func (a *playerApp) toggleBedQuick() {
+	pro := a.hasProAccess(false)
+	if a.bedKind.Peek() == bedOff || a.bedLevel.Peek() <= 0.01 {
+		k := a.lastBedKind
+		if k == bedOff || (bedIsPro(k) && !pro) {
+			k = bedRain
+		}
+		lvl := a.lastBedLevel
+		if lvl <= 0.01 {
+			lvl = 0.22
+		}
+		a.bedKind.Set(k)
+		a.bedLevel.Set(lvl)
+		a.bedSynth.Configure(k, lvl, a.bedTone.Peek())
+		if bedIsPro(k) && !pro {
+			a.triggerProPreview(bedDisplayName(k, a.isZH(false)))
+		}
+	} else {
+		cur := a.bedKind.Peek()
+		if !bedIsPro(cur) || pro {
+			a.lastBedKind = cur
+		}
+		a.lastBedLevel = a.bedLevel.Peek()
+		a.bedKind.Set(bedOff)
+		a.bedSynth.Configure(bedOff, 0, a.bedTone.Peek())
+		if !pro && !a.isProFeatureActive() {
+			a.clearProPreviewState()
+		}
+	}
+	a.updatePinnedAlbumBedIfNeeded()
+	a.repaintSculptSliders()
+	a.persistState()
+	a.syncTray()
+}
+
+func (a *playerApp) toggleAlbumMixPin() {
+	key := a.activeAlbum.Peek()
+	if key == "" {
+		return
+	}
+	if a.albumMixPinned.Peek() {
+		delete(a.albumBedMix, key)
+		a.albumMixPinned.Set(false)
+	} else {
+		bed2 := a.bed2Kind.Peek()
+		lvl2 := a.bed2Level.Peek()
+		if bed2 == bedOff {
+			lvl2 = 0
+		}
+		a.albumBedMix[key] = albumBedPref{
+			Bed:    a.bedKind.Peek(),
+			Level:  a.bedLevel.Peek(),
+			Tone:   a.bedTone.Peek(),
+			Bed2:   bed2,
+			Level2: lvl2,
+		}
+		a.albumMixPinned.Set(true)
+	}
+	a.persistState()
+}
+
+func (a *playerApp) syncAlbumPinFlag() {
+	_, ok := a.albumBedMix[a.activeAlbum.Peek()]
+	a.albumMixPinned.Set(ok)
+}
+
+func (a *playerApp) applyAlbumBedMixIfPinned() {
+	pref, ok := a.albumBedMix[a.activeAlbum.Peek()]
+	a.albumMixPinned.Set(ok)
+	if !ok {
+		return
+	}
+	bed1 := pref.Bed
+	if bed1 == "" {
+		bed1 = bedOff
+	}
+	bed2 := pref.Bed2
+	if bed2 == "" {
+		bed2 = bedOff
+	}
+	lvl1 := clampF64(pref.Level, 0, 1)
+	tone1 := clampF64(pref.Tone, 0, 1)
+	lvl2 := clampF64(pref.Level2, 0, 1)
+	if bed2 == bedOff {
+		lvl2 = 0
+	}
+	a.bedKind.Set(bed1)
+	a.bedLevel.Set(lvl1)
+	a.bedTone.Set(tone1)
+	a.bedSynth.Configure(bed1, lvl1, tone1)
+	a.bed2Kind.Set(bed2)
+	a.bed2Level.Set(lvl2)
+	a.bedSynth.ConfigureSecondary(bed2, lvl2)
+	if !a.hasProAccess(false) {
+		if bedIsPro(bed1) {
+			a.triggerProPreview(bedDisplayName(bed1, a.isZH(false)))
+		}
+		if bed2 != bedOff {
+			a.triggerProPreview(bedDisplayName(bed2, a.isZH(false)))
+		}
+	}
+	a.repaintSculptSliders()
+}
+
+func (a *playerApp) updatePinnedAlbumBedIfNeeded() {
+	if a.coreMode.Peek() != modeLibrary || !a.albumMixPinned.Peek() {
+		return
+	}
+	key := a.activeAlbum.Peek()
+	if key == "" {
+		return
+	}
+	a.albumBedMix[key] = albumBedPref{
+		Bed:    a.bedKind.Peek(),
+		Level:  a.bedLevel.Peek(),
+		Tone:   a.bedTone.Peek(),
+		Bed2:   a.bed2Kind.Peek(),
+		Level2: a.bed2Level.Peek(),
+	}
+}
+
+func (a *playerApp) repaintSculptSliders() {
+	for _, el := range []ui.Element{a.densEl, a.warmEl, a.pulseEl, a.bedLvlEl, a.bedToneEl, a.localBedEl} {
+		if el.Valid() {
+			el.Repaint()
+		}
+	}
+}
+
+// ---------- Focus Timer, Reset / Breathe Mode & Local Stats ----------
+
+func (a *playerApp) setFocusTimer(mins int) {
+	a.timerMin.Set(mins)
+	a.timerPickerOpen.Set(false)
+	if mins > 0 {
+		dur := time.Duration(mins) * time.Minute
+		a.timerRemExact = dur
+		a.timerRemaining.Set(dur)
+	} else {
+		a.flowElapsedExact = 0
+		a.flowElapsed.Set(0)
+	}
+	if a.progEl.Valid() {
+		a.progEl.Repaint()
+	}
+	a.persistState()
+	a.syncTray()
+}
+
+func (a *playerApp) enterResetMode() {
+	if cur := a.activeScene.Peek(); cur >= 0 && cur < 4 {
+		a.prevNonResetScene = cur
+	}
+	a.zenMode.Set(false)
+	a.showLicense.Set(false)
+	a.timerPickerOpen.Set(false)
+	a.coreMode.Set(modeSoundscape)
+	a.mixerBus.SetMode(modeSoundscape)
+	a.activeScene.Set(4)
+	a.synth.SetScene(4)
+	a.resetRemExact = resetDefaultDur
+	a.resetRemaining.Set(resetDefaultDur)
+	a.breathElapsedSec = 0
+	a.resetActive.Set(true)
+	a.updateBreathReadout(0)
+	if !a.playing.Peek() {
+		a.play()
+	} else {
+		a.syncNowPlaying()
+		a.syncTray()
+		a.wake()
+	}
+	if !a.reduceMotion() {
+		a.wave.BreathePulse(0.56, 0.50, 12, 10, -0.36)
+	}
+}
+
+func (a *playerApp) exitResetMode(chime bool) {
+	if !a.resetActive.Peek() {
+		return
+	}
+	a.resetActive.Set(false)
+	if chime {
+		a.synth.TriggerChime()
+	}
+	restore := a.prevNonResetScene
+	if restore < 0 || restore >= 4 {
+		restore = 1
+	}
+	// Never silently restore a Pro soundscape after Reset without either active
+	// Pro access or a live remaining Pro preview countdown.
+	if soundscapes[restore].pro && !a.hasProAccess(false) {
+		if a.previewFeature.Peek() == "" || a.previewRemExact <= 0 {
+			restore = a.committed.scene
+			if restore < 0 || restore >= 4 || soundscapes[restore].pro {
+				restore = 1
+			}
+			a.prevNonResetScene = restore
+			spec := soundscapes[restore]
+			a.sculptDensity.Set(spec.baseDensity)
+			a.sculptWarmth.Set(spec.baseWarmth)
+			a.sculptPulse.Set(spec.basePulse)
+			a.synth.SetSculpt(spec.baseDensity, spec.baseWarmth, spec.basePulse)
+		}
+	}
+	a.activeScene.Set(restore)
+	a.synth.SetScene(restore)
+	a.syncNowPlaying()
+	a.syncTray()
+	if a.root.Valid() {
+		a.root.Repaint()
+	}
+}
+
+func (a *playerApp) setBreathRhythm(id string) {
+	a.rhythmID.Set(rhythmByID(id).id)
+	a.breathElapsedSec = 0
+	a.updateBreathReadout(0)
+	a.persistState()
+}
+
+func (a *playerApp) updateBreathReadout(cycleSec float64) (env float64, expanding bool) {
+	r := rhythmByID(a.rhythmID.Peek())
+	total := r.inhaleSec + r.holdSec + r.exhaleSec + r.pauseSec
+	if total <= 0 {
+		total = 14
+	}
+	t := math.Mod(cycleSec, total)
+	st := a.tr(false)
+
+	var phase string
+	var rem int
+	switch {
+	case t < r.inhaleSec:
+		phase = st.lblInhale
+		rem = int(math.Ceil(r.inhaleSec - t))
+		frac := t / r.inhaleSec
+		env = 0.5 - 0.5*math.Cos(math.Pi*frac)
+		expanding = true
+	case t < r.inhaleSec+r.holdSec:
+		phase = st.lblHold
+		rem = int(math.Ceil(r.inhaleSec + r.holdSec - t))
+		env = 1.0
+	case t < r.inhaleSec+r.holdSec+r.exhaleSec:
+		phase = st.lblExhale
+		rem = int(math.Ceil(r.inhaleSec + r.holdSec + r.exhaleSec - t))
+		frac := (t - r.inhaleSec - r.holdSec) / r.exhaleSec
+		env = 0.5 + 0.5*math.Cos(math.Pi*frac)
+	default:
+		phase = st.lblPause
+		rem = int(math.Ceil(total - t))
+		env = 0.0
+	}
+	if a.breathPhaseSignal.Peek() != phase {
+		a.breathPhaseSignal.Set(phase)
+	}
+	secTxt := fmt.Sprintf("%ds · %s", max(1, rem), r.id)
+	if a.breathSecSignal.Peek() != secTxt {
+		a.breathSecSignal.Set(secTxt)
+	}
+	return env, expanding
+}
+
+func (a *playerApp) todayFocusSeconds(tracked bool) int {
+	if tracked {
+		a.statsRev.Get()
+	}
+	today := a.now().Format("2006-01-02")
+	return a.dailyFocusSec[today]
+}
+
+func (a *playerApp) favoriteScene(tracked bool) soundscapeSpec {
+	if tracked {
+		a.statsRev.Get()
+	}
+	bestIdx := -1
+	bestSec := 0
+	for i := range 4 {
+		if sec := a.sceneFocusSec[soundscapes[i].id]; sec > bestSec {
+			bestSec = sec
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return soundscapes[bestIdx]
+	}
+	scIdx := a.activeScene.Peek()
+	if scIdx < 0 || scIdx >= 4 {
+		scIdx = a.prevNonResetScene
+	}
+	if scIdx < 0 || scIdx >= 4 {
+		scIdx = 1
+	}
+	return soundscapes[scIdx]
+}
+
+func (a *playerApp) weekFocusSeconds(tracked bool) (total int, days [7]int, labels [7]string) {
+	if tracked {
+		a.statsRev.Get()
+	}
+	now := a.now()
+	zh := a.isZH(tracked)
+	enNames := [7]string{"S", "M", "T", "W", "T", "F", "S"}
+	zhNames := [7]string{"日", "一", "二", "三", "四", "五", "六"}
+	for i := range 7 {
+		d := now.AddDate(0, 0, -(6 - i))
+		sec := a.dailyFocusSec[d.Format("2006-01-02")]
+		days[i] = sec
+		total += sec
+		wd := int(d.Weekday())
+		if zh {
+			labels[i] = zhNames[wd]
+		} else {
+			labels[i] = enNames[wd]
+		}
+	}
+	return total, days, labels
+}
+
+// ---------- Local Library Management ----------
 
 func (a *playerApp) trackList(tracked bool) []track {
 	if tracked {
@@ -271,7 +1526,7 @@ func (a *playerApp) trackList(tracked bool) []track {
 }
 
 func (a *playerApp) albums(tracked bool) []albumSummary {
-	return buildAlbumSummaries(a.trackList(tracked), a.remoteAlbums)
+	return buildAlbumSummaries(a.trackList(tracked))
 }
 
 func (a *playerApp) currentTrack(tracked bool) track {
@@ -291,7 +1546,6 @@ func (a *playerApp) currentTrack(tracked bool) track {
 	return list[idx]
 }
 
-// albumTrackIndices returns indices of tracks belonging to albumKey in album order.
 func (a *playerApp) albumTrackIndices(albumKey string, tracked bool) []int {
 	list := a.trackList(tracked)
 	out := make([]int, 0, len(list))
@@ -303,8 +1557,6 @@ func (a *playerApp) albumTrackIndices(albumKey string, tracked bool) []int {
 	return out
 }
 
-// queueIndices returns upcoming tracks within the active album (or all tracks of the
-// selected album when the currently playing track belongs to another album).
 func (a *playerApp) queueIndices(tracked bool) []int {
 	var albumKey string
 	var curIdx int
@@ -338,7 +1590,6 @@ func (a *playerApp) loadLibrary() {
 	if err != nil {
 		return
 	}
-	a.savedAlbumKey = lib.ActiveAlbum
 	a.libraryFolders = append([]string(nil), lib.Folders...)
 	if len(lib.Tracks) == 0 {
 		return
@@ -364,9 +1615,9 @@ func (a *playerApp) loadLibrary() {
 
 	targetAlbum := lib.ActiveAlbum
 	inAlbum := a.albumTrackIndices(targetAlbum, false)
-	if len(inAlbum) == 0 && !strings.HasPrefix(targetAlbum, "itunes::") {
-		for _, alb := range buildAlbumSummaries(a.tracks, a.remoteAlbums) {
-			if !alb.builtin && !alb.remote {
+	if len(inAlbum) == 0 {
+		for _, alb := range buildAlbumSummaries(a.tracks) {
+			if !alb.builtin {
 				targetAlbum = alb.key
 				inAlbum = a.albumTrackIndices(targetAlbum, false)
 				break
@@ -378,9 +1629,7 @@ func (a *playerApp) loadLibrary() {
 		first := inAlbum[0]
 		a.currentIdx.Set(first)
 		a.duration.Set(a.tracks[first].duration)
-		if !a.tracks[first].builtin {
-			a.position.Set(0)
-		}
+		a.position.Set(0)
 	}
 }
 
@@ -402,17 +1651,10 @@ func (a *playerApp) saveLibrary() {
 	_ = saveStoredLibrary(a.libraryPath, stored)
 }
 
-// hydrateStartupLibrary loads artwork for restored local albums, rescans
-// remembered folders, and fetches the subscribed artists' official iTunes catalogs.
 func (a *playerApp) hydrateStartupLibrary() {
 	if a.headless {
 		return
 	}
-	if !a.catalogStarted {
-		a.catalogStarted = true
-		go a.fetchITunesCatalogs()
-	}
-
 	type coverJob struct {
 		albumKey string
 		path     string
@@ -480,185 +1722,7 @@ func (a *playerApp) hydrateStartupLibrary() {
 	}()
 }
 
-func (a *playerApp) fetchITunesCatalogs() {
-	if a.itunes == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	var savedCID int64
-	if strings.HasPrefix(a.savedAlbumKey, "itunes::") {
-		if cid, err := strconv.ParseInt(strings.TrimPrefix(a.savedAlbumKey, "itunes::"), 10, 64); err == nil && cid > 0 {
-			savedCID = cid
-		}
-	}
-
-	// Fetch every subscribed artist (周杰倫, Beyond, …). One artist failing (offline,
-	// rate limited) never blocks the others.
-	var albums []remoteAlbum
-	var batchIDs []int64
-	byCollection := map[int64][]track{}
-	for ci, cat := range artistCatalogs {
-		als, err := a.itunes.fetchCatalogAlbums(ctx, cat, ci)
-		if err != nil || len(als) == 0 {
-			continue
-		}
-		albums = append(albums, als...)
-		// Preload featured albums plus the saved remote album when it belongs here.
-		ids := append([]int64(nil), cat.featured...)
-		if savedCID > 0 && !slices.Contains(ids, savedCID) && slices.ContainsFunc(als, func(r remoteAlbum) bool { return r.collectionID == savedCID }) {
-			ids = append(ids, savedCID)
-		}
-		batchIDs = append(batchIDs, ids...)
-		if trs, err := a.itunes.fetchAlbumsTracks(ctx, ids); err == nil {
-			maps.Copy(byCollection, trs)
-		}
-	}
-	if len(albums) == 0 {
-		return
-	}
-
-	applyCatalog := func() {
-		curID := a.currentTrack(false).id
-		hasLocal := false
-		for _, tr := range a.tracks {
-			if !tr.builtin && !tr.isRemote() {
-				hasLocal = true
-				break
-			}
-		}
-
-		// Merge remote album list & loaded tracks.
-		for i := range albums {
-			if trs := byCollection[albums[i].collectionID]; len(trs) > 0 {
-				albums[i].loaded = true
-				albums[i].trackCount = len(trs)
-			}
-		}
-		a.remoteAlbums = albums
-
-		existingID := make(map[string]bool, len(a.tracks))
-		for _, tr := range a.tracks {
-			existingID[tr.id] = true
-		}
-		for _, trs := range byCollection {
-			for _, tr := range trs {
-				if !existingID[tr.id] {
-					a.tracks = append(a.tracks, tr)
-					existingID[tr.id] = true
-				}
-			}
-		}
-		sortTracksInPlace(a.tracks)
-		a.tracksRev.Update(func(n int) int { return n + 1 })
-
-		// Re-anchor currentIdx after sorting.
-		for i, tr := range a.tracks {
-			if tr.id == curID {
-				a.currentIdx.Set(i)
-				break
-			}
-		}
-
-		// If the user has no imported local albums and hasn't started playing yet,
-		// present the saved remote album or default to 《范特西》 (paused, ready to play).
-		if !hasLocal && !a.playing.Peek() {
-			preferred := a.savedAlbumKey
-			if preferred == "" || preferred == builtinAlbumKey || len(a.albumTrackIndices(preferred, false)) == 0 {
-				preferred = makeRemoteAlbumKey(featuredJayChouAlbums[0]) // 范特西
-				if len(a.albumTrackIndices(preferred, false)) == 0 && len(batchIDs) > 0 {
-					for _, cid := range batchIDs {
-						if len(byCollection[cid]) > 0 {
-							preferred = makeRemoteAlbumKey(cid)
-							break
-						}
-					}
-				}
-			}
-			if idxs := a.albumTrackIndices(preferred, false); len(idxs) > 0 {
-				a.activeAlbum.Set(preferred)
-				a.currentIdx.Set(idxs[0])
-				a.duration.Set(a.tracks[idxs[0]].duration)
-				a.position.Set(0)
-				if a.progEl.Valid() {
-					a.progEl.Repaint()
-				}
-			}
-		}
-	}
-
-	if a.headless || a.c == nil {
-		applyCatalog()
-	} else {
-		a.c.Post(applyCatalog)
-	}
-
-	// Lazily fetch & disk-cache album covers with bounded concurrency (4 workers).
-	type coverReq struct {
-		cid int64
-		url string
-	}
-	ch := make(chan coverReq, len(albums))
-	// Prioritize featured albums first so visible covers appear almost instantaneously.
-	for _, al := range albums {
-		if slices.Contains(batchIDs, al.collectionID) {
-			ch <- coverReq{cid: al.collectionID, url: al.artworkURL}
-		}
-	}
-	for _, al := range albums {
-		if !slices.Contains(batchIDs, al.collectionID) {
-			ch <- coverReq{cid: al.collectionID, url: al.artworkURL}
-		}
-	}
-	close(ch)
-
-	var wg sync.WaitGroup
-	var headlessMu sync.Mutex // headless updates run on worker goroutines; serialize them
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for item := range ch {
-				cctx, ccancel := context.WithTimeout(context.Background(), 12*time.Second)
-				bmp, raw, err := a.itunes.fetchCover(cctx, item.cid, item.url)
-				ccancel()
-				if err != nil || bmp == nil {
-					continue
-				}
-				cid := item.cid
-				update := func() {
-					changed := false
-					for i := range a.remoteAlbums {
-						if a.remoteAlbums[i].collectionID == cid && a.remoteAlbums[i].cover == nil {
-							a.remoteAlbums[i].cover = bmp
-							a.remoteAlbums[i].coverRaw = raw
-							changed = true
-						}
-					}
-					for i := range a.tracks {
-						if a.tracks[i].collectionID == cid && a.tracks[i].cover == nil {
-							a.tracks[i].cover = bmp
-							a.tracks[i].coverRaw = raw
-							changed = true
-						}
-					}
-					if changed {
-						a.tracksRev.Update(func(n int) int { return n + 1 })
-					}
-				}
-				if a.headless || a.c == nil {
-					headlessMu.Lock()
-					update()
-					headlessMu.Unlock()
-				} else {
-					a.c.Post(update)
-				}
-			}
-		}()
-	}
-	wg.Wait()
-}
+// ---------- Unified Audio Engine v2 Playback Lifecycle ----------
 
 func (a *playerApp) effectiveVolume() float64 {
 	if a.muted.Peek() {
@@ -674,121 +1738,459 @@ func (a *playerApp) wake() {
 }
 
 func (a *playerApp) closeAudioLocked() {
-	if a.releaseNP != nil {
-		a.releaseNP()
-		a.releaseNP = nil
+	a.audioGen++
+	a.audioTrackID = ""
+	if a.audioPly != nil {
+		a.audioPly.Close()
+		a.audioPly = nil
 	}
-	if a.audioPlayer != nil {
-		a.audioPlayer.Close()
-		a.audioPlayer = nil
-	}
-	if a.audioFile != nil {
-		_ = a.audioFile.Close()
-		a.audioFile = nil
+	if a.mixerBus != nil {
+		a.mixerBus.Close()
 	}
 	a.audioMeter = nil
-	a.audioTrackIdx = -1
+}
+
+func (a *playerApp) startBgClock() {
+	if a.headless || a.c == nil || a.bgClockStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	a.bgClockStop = stop
+	go func() {
+		tk := time.NewTicker(time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-tk.C:
+				if a.c == nil {
+					return
+				}
+				a.c.Post(func() {
+					if !a.playing.Peek() || a.freezeTick {
+						return
+					}
+					if a.lastClockAt.IsZero() {
+						a.lastClockAt = now
+						return
+					}
+					elapsed := now.Sub(a.lastClockAt)
+					if elapsed < 900*time.Millisecond {
+						return
+					}
+					a.lastClockAt = now
+					a.advanceActiveClocks(elapsed, now)
+				})
+			}
+		}
+	}()
+}
+
+func (a *playerApp) stopBgClock() {
+	if a.bgClockStop != nil {
+		close(a.bgClockStop)
+		a.bgClockStop = nil
+	}
+	a.lastClockAt = time.Time{}
+}
+
+// startLicenseWatchdog periodically checks license/trial expiry even while
+// playback is paused so an open paused app downgrades cleanly with 0% GPU load.
+// Must be invoked once a.c (UI context) is initialized inside view().
+func (a *playerApp) startLicenseWatchdog() {
+	if a.headless || a.c == nil || a.licenseWatchStop != nil {
+		return
+	}
+	a.startLicenseWatchdogLoop(30*time.Second, a.c.Post)
+}
+
+func (a *playerApp) startLicenseWatchdogLoop(interval time.Duration, post func(func())) {
+	if interval <= 0 || post == nil || a.licenseWatchStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	a.licenseWatchStop = stop
+	go func() {
+		tk := time.NewTicker(interval)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				post(func() {
+					a.refreshLicenseState(a.now())
+				})
+			}
+		}
+	}()
+}
+
+func (a *playerApp) stopLicenseWatchdog() {
+	if a.licenseWatchStop != nil {
+		close(a.licenseWatchStop)
+		a.licenseWatchStop = nil
+	}
 }
 
 func (a *playerApp) close() {
+	a.stopBgClock()
+	a.stopLicenseWatchdog()
+	a.persistState()
+	a.saveLibrary()
+	if a.tray != nil {
+		a.tray.close()
+	}
+	if !a.headless && a.win != nil {
+		mygo.NowPlaying.Clear()
+	}
 	a.audioMu.Lock()
 	a.closeAudioLocked()
 	a.audioMu.Unlock()
 }
 
-func (a *playerApp) ensureAudioLocked(idx int, startAt time.Duration) error {
-	if a.headless {
-		a.audioTrackIdx = idx
-		return nil
+func (a *playerApp) ensureEngineLocked() {
+	if a.headless || a.audioPly != nil {
+		return
 	}
-	list := a.tracks
-	if idx < 0 || idx >= len(list) {
-		return fmt.Errorf("track index %d out of range", idx)
-	}
-	if a.audioPlayer != nil && a.audioTrackIdx == idx {
-		return nil
-	}
-	a.closeAudioLocked()
-	tr := list[idx]
+	meter := newMeteringDecoder(a.mixerBus)
+	p := audio.NewPlayer(meter)
+	p.SetPrimary(true).SetVolume(a.effectiveVolume())
+	a.audioMeter = meter
+	a.audioPly = p
+}
 
+func (a *playerApp) handleLocalLoadError(tr track, err error) {
+	a.audioMu.Lock()
+	a.audioGen++
+	a.audioTrackID = ""
+	if a.audioPly != nil {
+		a.audioPly.Pause()
+	}
+	a.audioMu.Unlock()
+	if a.mixerBus != nil {
+		a.mixerBus.SetLocalTrack(nil, nil)
+	}
+	a.stopBgClock()
+	a.playing.Set(false)
+	var msg string
+	if a.isZH(false) {
+		msg = fmt.Sprintf("无法播放「%s」：文件不存在或无法解码", tr.title)
+	} else {
+		msg = fmt.Sprintf("Cannot play %q: file missing or unreadable", tr.title)
+	}
+	a.loadingMsg.Set(msg)
+	if a.c != nil {
+		a.c.Toast(msg)
+	}
+	a.syncNowPlaying()
+	a.syncTray()
+	if a.dotsEl.Valid() {
+		a.dotsEl.Repaint()
+	}
+	if err != nil {
+		log.Printf("swell: local track load error (%s): %v", tr.path, err)
+	}
+}
+
+func (a *playerApp) handleLocalTrackEnd(gen uint64, trackID string, epoch uint64, readErr error) {
+	if a.coreMode.Peek() != modeLibrary || !a.playing.Peek() {
+		return
+	}
+	cur := a.currentTrack(false)
+	if cur.id != trackID {
+		return
+	}
+	a.audioMu.Lock()
+	stale := a.audioGen != gen || a.audioTrackID != trackID
+	a.audioMu.Unlock()
+	if stale {
+		return
+	}
+	curEpoch, atEOF, curReadErr := a.mixerBus.LocalEOFState()
+	if curEpoch != epoch || !atEOF {
+		return
+	}
+	if readErr != nil || curReadErr != nil {
+		err := readErr
+		if err == nil {
+			err = curReadErr
+		}
+		a.handleLocalLoadError(cur, err)
+		return
+	}
+	a.nextTrack(true)
+}
+
+func (a *playerApp) syncLocalTrackToMixer(idx int, startAt time.Duration) error {
+	if idx < 0 || idx >= len(a.tracks) {
+		a.audioMu.Lock()
+		a.audioGen++
+		a.audioTrackID = ""
+		a.audioMu.Unlock()
+		if a.mixerBus != nil {
+			a.mixerBus.SetLocalTrack(nil, nil)
+		}
+		return fmt.Errorf("invalid track index %d", idx)
+	}
+	tr := a.tracks[idx]
 	var dec audio.Decoder
 	var f *os.File
-	switch {
-	case tr.builtin:
+	if tr.builtin {
 		dec = newZenSynth(tr.preset, tr.duration)
-	case tr.path != "":
+	} else if tr.path != "" {
 		var err error
 		f, err = os.Open(tr.path)
 		if err != nil {
+			a.audioMu.Lock()
+			a.audioGen++
+			a.audioTrackID = ""
+			a.audioMu.Unlock()
+			a.mixerBus.SetLocalTrack(nil, nil)
 			return err
 		}
 		d, _, err := audio.NewDecoder(f)
 		if err != nil {
 			_ = f.Close()
+			a.audioMu.Lock()
+			a.audioGen++
+			a.audioTrackID = ""
+			a.audioMu.Unlock()
+			a.mixerBus.SetLocalTrack(nil, nil)
 			return err
 		}
 		dec = d
-	case tr.previewCachePath != "":
-		var err error
-		f, err = os.Open(tr.previewCachePath)
-		if err != nil {
-			return err
-		}
-		d, _, err := audio.NewDecoder(f)
-		if err != nil {
-			_ = f.Close()
-			return err
-		}
-		dec = d
-		if sr := d.SampleRate(); sr > 0 && d.Len() > 0 {
-			exact := time.Duration(float64(d.Len()) / float64(sr) * float64(time.Second))
-			if exact > time.Second {
-				a.tracks[idx].duration = exact
-				tr.duration = exact
-			}
-		}
-	default:
-		return fmt.Errorf("track %q has no audio source", tr.title)
+	} else {
+		a.audioMu.Lock()
+		a.audioGen++
+		a.audioTrackID = ""
+		a.audioMu.Unlock()
+		a.mixerBus.SetLocalTrack(nil, nil)
+		return fmt.Errorf("track %q has no source", tr.title)
 	}
-
-	meter := newMeteringDecoder(dec)
-	p := audio.NewPlayer(meter)
-	p.SetPrimary(true).SetVolume(a.effectiveVolume())
+	rt := newResampledTrack(dec, f, tr.replayGainDB, tr.hasReplayGain)
 	if startAt > 0 && startAt < tr.duration {
-		p.Seek(startAt)
+		if err := rt.seek(startAt); err != nil {
+			a.position.Set(0)
+			log.Printf("swell: initial seek failed (%s): %v", tr.path, err)
+		}
 	}
 
+	a.audioMu.Lock()
 	a.audioGen++
 	gen := a.audioGen
-	p.OnEnd(func() {
+	trackID := tr.id
+	a.audioTrackID = trackID
+	a.audioMu.Unlock()
+
+	a.loadingMsg.Set("")
+	a.mixerBus.SetLocalTrack(rt, func(epoch uint64, readErr error) {
 		a.audioMu.Lock()
-		stale := a.audioGen != gen
+		stale := a.audioGen != gen || a.audioTrackID != trackID
 		a.audioMu.Unlock()
 		if stale || a.c == nil {
 			return
 		}
-		a.c.Post(func() { a.nextTrack(true) })
-	})
-
-	a.audioPlayer = p
-	a.audioMeter = meter
-	a.audioFile = f
-	a.audioTrackIdx = idx
-
-	if a.win != nil {
-		a.releaseNP = mygo.NowPlaying.Control(p)
-		mygo.NowPlaying.Set(mygo.NowPlayingInfo{
-			Title:    tr.title,
-			Artist:   tr.artist,
-			Album:    tr.album,
-			Artwork:  tr.coverRaw,
-			Duration: tr.duration,
-			Position: startAt,
-			State:    mygo.PlaybackPaused,
-			Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek,
+		a.c.Post(func() {
+			a.handleLocalTrackEnd(gen, trackID, epoch, readErr)
 		})
-	}
+	})
 	return nil
+}
+
+func (a *playerApp) syncNowPlaying() {
+	if a.headless || a.win == nil {
+		return
+	}
+	state := mygo.PlaybackPaused
+	if a.playing.Peek() {
+		state = mygo.PlaybackPlaying
+	}
+	if a.coreMode.Peek() == modeSoundscape {
+		sc := soundscapes[a.activeScene.Peek()]
+		mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+			Title:    sceneDisplayName(sc, a.isZH(false)),
+			Artist:   "Swell",
+			Album:    sceneDisplaySub(sc, a.isZH(false)),
+			Artwork:  coverStoneJPG,
+			State:    state,
+			Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious,
+		})
+		return
+	}
+	tr := a.currentTrack(false)
+	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+		Title:    tr.title,
+		Artist:   tr.artist,
+		Album:    tr.album,
+		Artwork:  tr.coverRaw,
+		Duration: tr.duration,
+		Position: a.position.Peek(),
+		State:    state,
+		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek,
+	})
+}
+
+func (a *playerApp) handleMediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
+	switch cmd {
+	case mygo.MediaPlay:
+		a.play()
+	case mygo.MediaPause:
+		a.pause()
+	case mygo.MediaStop:
+		a.pause()
+		if a.coreMode.Peek() == modeLibrary {
+			_ = a.seekTo(0)
+		}
+		if !a.headless && a.win != nil {
+			mygo.NowPlaying.SetPlayback(mygo.PlaybackStopped, a.position.Peek())
+		}
+	case mygo.MediaNext:
+		a.nextAction(true)
+	case mygo.MediaPrevious:
+		a.prevAction(true)
+	case mygo.MediaSeek:
+		if a.coreMode.Peek() == modeLibrary {
+			_ = a.seekTo(pos)
+		}
+	}
+}
+
+func trayCountdownMinutes(rem time.Duration) int {
+	if rem <= 0 {
+		return 1
+	}
+	return max(1, int((rem+time.Minute-time.Second)/time.Minute))
+}
+
+func (a *playerApp) trayTitleForState() string {
+	if !a.playing.Peek() {
+		return ""
+	}
+	if a.resetActive.Peek() {
+		return formatClock(a.resetRemaining.Peek())
+	}
+	if a.coreMode.Peek() == modeSoundscape && a.timerMin.Peek() > 0 {
+		return fmt.Sprintf("%dm", trayCountdownMinutes(a.timerRemaining.Peek()))
+	}
+	return ""
+}
+
+func (a *playerApp) attachUIContext(c *ui.Context) {
+	a.pendingMu.Lock()
+	a.c = c
+	startDrain := c != nil && len(a.pendingLaunches) > 0 && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
+	a.pendingMu.Unlock()
+
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
+func (a *playerApp) enqueueLaunchEvent(ev pendingLaunchEvent) {
+	a.pendingMu.Lock()
+	a.pendingLaunches = append(a.pendingLaunches, ev)
+	c := a.c
+	startDrain := c != nil && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
+	a.pendingMu.Unlock()
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
+func isPresetFilePath(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".swellpreset")
+}
+
+func (a *playerApp) drainNextLaunch() {
+	for {
+		a.pendingMu.Lock()
+		if len(a.pendingLaunches) == 0 {
+			a.drainingLaunches = false
+			a.pendingMu.Unlock()
+			return
+		}
+		ev := a.pendingLaunches[0]
+		if ev.kind == launchEventURL {
+			a.pendingLaunches = a.pendingLaunches[1:]
+			a.pendingMu.Unlock()
+			a.handleDeepLink(ev.value)
+			continue
+		}
+		if isPresetFilePath(ev.value) {
+			a.pendingLaunches = a.pendingLaunches[1:]
+			a.pendingMu.Unlock()
+			a.importPresetFile(ev.value)
+			continue
+		}
+		// Coalesce ONLY contiguous non-preset audio file/folder events so presets
+		// and URLs always run strictly in arrival order relative to async audio scans.
+		var batch []string
+		for len(a.pendingLaunches) > 0 &&
+			a.pendingLaunches[0].kind == launchEventFile &&
+			!isPresetFilePath(a.pendingLaunches[0].value) {
+			batch = append(batch, a.pendingLaunches[0].value)
+			a.pendingLaunches = a.pendingLaunches[1:]
+		}
+		a.pendingMu.Unlock()
+
+		// If audio scanning runs asynchronously, yield until it finishes applying on the UI thread.
+		if a.importPathsWithDone(batch, true, false, a.drainNextLaunch) {
+			return
+		}
+	}
+}
+
+func (a *playerApp) enqueueOpenURL(raw string) {
+	if strings.TrimSpace(raw) == "" {
+		return
+	}
+	a.enqueueLaunchEvent(pendingLaunchEvent{kind: launchEventURL, value: raw})
+}
+
+func (a *playerApp) enqueueOpenFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	a.enqueueLaunchEvent(pendingLaunchEvent{kind: launchEventFile, value: path})
+}
+
+func (a *playerApp) enqueueOpenFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	a.pendingMu.Lock()
+	added := false
+	for _, p := range paths {
+		if strings.TrimSpace(p) != "" {
+			a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventFile, value: p})
+			added = true
+		}
+	}
+	c := a.c
+	startDrain := added && c != nil && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
+	a.pendingMu.Unlock()
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
+func (a *playerApp) syncTray() {
+	a.traySyncCount++
+	a.lastSyncedTrayTitle = a.trayTitleForState()
+	if a.tray != nil {
+		a.tray.sync()
+	}
 }
 
 func (a *playerApp) togglePlay() {
@@ -800,139 +2202,70 @@ func (a *playerApp) togglePlay() {
 }
 
 func (a *playerApp) play() {
-	idx := a.currentIdx.Peek()
-	if idx < 0 || idx >= len(a.tracks) {
-		return
-	}
-	tr := a.tracks[idx]
-	pos := a.position.Peek()
-	dur := a.duration.Peek()
-	if pos >= dur-200*time.Millisecond {
-		pos = 0
-		a.position.Set(0)
-	}
-
-	// Remote iTunes preview: reuse disk cache synchronously when present, else fetch async.
-	if !a.headless && tr.isRemote() && tr.previewCachePath == "" {
-		if a.itunes != nil && a.itunes.cacheDir != "" {
-			cached := filepath.Join(a.itunes.cacheDir, "previews", fmt.Sprintf("%d.m4a", tr.remoteID))
-			if info, err := os.Stat(cached); err == nil && info.Size() > 1024 {
-				a.tracks[idx].previewCachePath = cached
-				tr.previewCachePath = cached
+	a.refreshLicenseState(a.now())
+	if a.coreMode.Peek() == modeLibrary {
+		idx := a.currentIdx.Peek()
+		tr := a.currentTrack(false)
+		pos := a.position.Peek()
+		dur := a.duration.Peek()
+		_, atEOF, readErr := a.mixerBus.LocalEOFState()
+		needReload := readErr != nil
+		if (dur > 0 && pos >= dur-200*time.Millisecond) || atEOF {
+			pos = 0
+			if atEOF && !needReload {
+				if err := a.mixerBus.SeekLocal(0); err != nil {
+					needReload = true
+				} else {
+					a.position.Set(0)
+				}
+			} else {
+				a.position.Set(0)
 			}
 		}
-	}
-	if !a.headless && tr.isRemote() && tr.previewCachePath == "" {
-		a.playSeq++
-		seq := a.playSeq
-		trackID := tr.id
-		remoteID := tr.remoteID
-		previewURL := tr.previewURL
-		a.loadingMsg.Set("Buffering…")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			cachedPath, err := a.itunes.fetchPreviewAudio(ctx, remoteID, previewURL)
-			cancel()
-			if a.c == nil {
+		a.audioMu.Lock()
+		needLoad := needReload || a.audioTrackID == "" || a.audioTrackID != tr.id
+		a.audioMu.Unlock()
+		if needLoad {
+			if err := a.syncLocalTrackToMixer(idx, pos); err != nil {
+				a.handleLocalLoadError(tr, err)
 				return
 			}
-			a.c.Post(func() {
-				if a.playSeq != seq {
-					return
-				}
-				a.loadingMsg.Set("")
-				if err != nil {
-					a.c.Toast("Preview unavailable: " + err.Error())
-					return
-				}
-				for i := range a.tracks {
-					if a.tracks[i].id == trackID {
-						a.tracks[i].previewCachePath = cachedPath
-						if i == a.currentIdx.Peek() {
-							a.startCurrentPlayback(i, pos)
-						}
-						break
-					}
-				}
-			})
-		}()
-		return
+		}
 	}
 
-	a.startCurrentPlayback(idx, pos)
-}
-
-func (a *playerApp) startCurrentPlayback(idx int, pos time.Duration) {
 	a.audioMu.Lock()
-	err := a.ensureAudioLocked(idx, pos)
-	var actualDur time.Duration
-	if err == nil && a.audioPlayer != nil {
-		actualDur = a.tracks[idx].duration
-		a.audioPlayer.SetVolume(a.effectiveVolume())
-		a.audioPlayer.Play()
-		if a.win != nil {
-			mygo.NowPlaying.Sync()
-		}
+	a.ensureEngineLocked()
+	if a.audioPly != nil {
+		a.audioPly.SetVolume(a.effectiveVolume())
+		a.audioPly.Play()
 	}
 	a.audioMu.Unlock()
 
-	if err != nil {
-		if a.c != nil {
-			a.c.Toast("Could not play track: " + err.Error())
-		}
-		return
-	}
-	if actualDur > 0 && actualDur != a.duration.Peek() {
-		a.duration.Set(actualDur)
-	}
 	a.playing.Set(true)
-	// A gentle opening raindrop lands on the glass when playback resumes.
+	a.lastClockAt = a.now()
+	a.startBgClock()
+	a.syncNowPlaying()
+	a.syncTray()
 	if !a.reduceMotion() {
-		a.wave.Drop(0.20, 0.40, 7.6, -0.46)
+		a.wave.Drop(0.20, 0.74, 7.6, -0.46)
 		a.wave.Drop(0.66, 0.72, 6.4, -0.34)
 	}
-	a.prefetchNextPreview(idx)
 	a.wake()
 }
 
-func (a *playerApp) prefetchNextPreview(curIdx int) {
-	if a.headless || a.itunes == nil || curIdx < 0 || curIdx >= len(a.tracks) {
-		return
-	}
-	cur := a.tracks[curIdx]
-	if !cur.isRemote() {
-		return
-	}
-	indices := a.albumTrackIndices(cur.albumKey, false)
-	if len(indices) <= 1 {
-		return
-	}
-	pos := slices.Index(indices, curIdx)
-	nextTr := a.tracks[indices[(max(pos, 0)+1)%len(indices)]]
-	if !nextTr.isRemote() || nextTr.previewCachePath != "" {
-		return
-	}
-	go func(rid int64, url string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_, _ = a.itunes.fetchPreviewAudio(ctx, rid, url)
-	}(nextTr.remoteID, nextTr.previewURL)
-}
-
 func (a *playerApp) pause() {
-	a.playSeq++
-	a.loadingMsg.Set("")
+	a.stopBgClock()
 	a.audioMu.Lock()
-	if a.audioPlayer != nil {
-		a.position.Set(a.audioPlayer.Position())
-		a.audioPlayer.Pause()
-		if a.win != nil {
-			mygo.NowPlaying.Sync()
-		}
+	if a.audioPly != nil {
+		a.audioPly.Pause()
 	}
 	a.audioMu.Unlock()
 	a.playing.Set(false)
-	a.dotsEl.Repaint()
+	a.syncNowPlaying()
+	a.syncTray()
+	if a.dotsEl.Valid() {
+		a.dotsEl.Repaint()
+	}
 }
 
 func (a *playerApp) selectTrack(idx int, autoplay bool) {
@@ -940,21 +2273,21 @@ func (a *playerApp) selectTrack(idx int, autoplay bool) {
 	if idx < 0 || idx >= len(list) {
 		return
 	}
-	a.playSeq++
-	a.loadingMsg.Set("")
 	tr := list[idx]
-	a.audioMu.Lock()
-	a.closeAudioLocked()
-	a.audioMu.Unlock()
-
 	a.currentIdx.Set(idx)
 	if tr.albumKey != "" && tr.albumKey != a.activeAlbum.Peek() {
 		a.activeAlbum.Set(tr.albumKey)
+		a.applyAlbumBedMixIfPinned()
 		a.saveLibrary()
 	}
 	a.duration.Set(tr.duration)
 	a.position.Set(0)
 	a.bassAvg, a.chimeAvg, a.prevBass, a.prevChime = 0, 0, 0, 0
+	if err := a.syncLocalTrackToMixer(idx, 0); err != nil {
+		a.handleLocalLoadError(tr, err)
+		return
+	}
+
 	if !a.reduceMotion() {
 		a.wave.Drop(0.62, 0.56, 8.2, -0.54)
 	}
@@ -964,51 +2297,39 @@ func (a *playerApp) selectTrack(idx int, autoplay bool) {
 	if autoplay {
 		a.play()
 	} else {
-		a.playing.Set(false)
+		a.pause()
 		a.wake()
 	}
 }
 
-func (a *playerApp) toggleAlbums() {
-	if a.showAlbums.Peek() {
-		a.showAlbums.Set(false)
+func (a *playerApp) toggleAlbumsView() {
+	if a.coreMode.Peek() != modeLibrary {
+		a.setCoreMode(modeLibrary)
+		a.rightSub.Set(subViewAlbums)
 		return
 	}
-	a.backToAlbums()
-}
-
-func (a *playerApp) backToAlbums() {
-	a.showAlbums.Set(true)
-	a.enteredFromAlbums.Set(false)
-}
-
-func (a *playerApp) canGoBackToAlbums(tracked bool) bool {
-	if tracked {
-		if a.enteredFromAlbums.Get() {
-			return true
-		}
-		return len(a.albums(true)) > 1
+	if a.rightSub.Peek() == subViewAlbums {
+		a.rightSub.Set(subViewMain)
+	} else {
+		a.rightSub.Set(subViewAlbums)
+		a.enteredFromAlbums.Set(false)
 	}
-	if a.enteredFromAlbums.Peek() {
-		return true
-	}
-	return len(a.albums(false)) > 1
 }
 
 func (a *playerApp) selectAlbum(key string) {
 	indices := a.albumTrackIndices(key, false)
 	if len(indices) == 0 {
-		// Lazy-load tracks for an iTunes studio album on first click.
-		for i := range a.remoteAlbums {
-			if a.remoteAlbums[i].key == key {
-				a.loadRemoteAlbumAndPlay(a.remoteAlbums[i].collectionID)
-				return
-			}
-		}
 		return
 	}
+	if a.resetActive.Peek() {
+		a.exitResetMode(false)
+	}
+	a.timerPickerOpen.Set(false)
+	a.coreMode.Set(modeLibrary)
+	a.mixerBus.SetMode(modeLibrary)
 	a.activeAlbum.Set(key)
-	a.showAlbums.Set(false)
+	a.applyAlbumBedMixIfPinned()
+	a.rightSub.Set(subViewMain)
 	a.enteredFromAlbums.Set(true)
 	a.saveLibrary()
 
@@ -1019,90 +2340,6 @@ func (a *playerApp) selectAlbum(key string) {
 		a.wave.Drop(0.60, 0.52, 7.0, -0.42)
 		a.wake()
 	}
-}
-
-func (a *playerApp) loadRemoteAlbumAndPlay(collectionID int64) {
-	if a.itunes == nil || collectionID == 0 {
-		return
-	}
-	a.loadingMsg.Set("Loading album…")
-	key := makeRemoteAlbumKey(collectionID)
-
-	finish := func(byCol map[int64][]track, err error) {
-		a.loadingMsg.Set("")
-		if err != nil {
-			if a.c != nil {
-				a.c.Toast("Could not load album: " + err.Error())
-			}
-			return
-		}
-		trs := byCol[collectionID]
-		if len(trs) == 0 {
-			if a.c != nil {
-				a.c.Toast("No preview tracks available for this album")
-			}
-			return
-		}
-
-		// Attach already-cached cover bitmap if available.
-		var coverBmp *ui.Bitmap
-		var coverRaw []byte
-		for i := range a.remoteAlbums {
-			if a.remoteAlbums[i].collectionID == collectionID {
-				a.remoteAlbums[i].loaded = true
-				a.remoteAlbums[i].trackCount = len(trs)
-				coverBmp = a.remoteAlbums[i].cover
-				coverRaw = a.remoteAlbums[i].coverRaw
-				break
-			}
-		}
-		curID := a.currentTrack(false).id
-		existing := make(map[string]bool, len(a.tracks))
-		for _, t := range a.tracks {
-			existing[t.id] = true
-		}
-		for _, tr := range trs {
-			if existing[tr.id] {
-				continue
-			}
-			tr.cover = coverBmp
-			tr.coverRaw = coverRaw
-			a.tracks = append(a.tracks, tr)
-			existing[tr.id] = true
-		}
-		sortTracksInPlace(a.tracks)
-		a.tracksRev.Update(func(n int) int { return n + 1 })
-		for i, t := range a.tracks {
-			if t.id == curID {
-				a.currentIdx.Set(i)
-				break
-			}
-		}
-		if idxs := a.albumTrackIndices(key, false); len(idxs) > 0 {
-			a.activeAlbum.Set(key)
-			a.showAlbums.Set(false)
-			a.enteredFromAlbums.Set(true)
-			a.saveLibrary()
-			a.selectTrack(idxs[0], true)
-		}
-	}
-
-	if a.headless || a.c == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		byCol, err := a.itunes.fetchAlbumsTracks(ctx, []int64{collectionID})
-		cancel()
-		finish(byCol, err)
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		byCol, err := a.itunes.fetchAlbumsTracks(ctx, []int64{collectionID})
-		cancel()
-		if a.c != nil {
-			a.c.Post(func() { finish(byCol, err) })
-		}
-	}()
 }
 
 func (a *playerApp) removeAlbum(key string) {
@@ -1123,7 +2360,6 @@ func (a *playerApp) removeAlbum(key string) {
 		return
 	}
 
-	// Prune remembered folders that no longer hold any remaining local track.
 	keptFolders := make([]string, 0, len(a.libraryFolders))
 	for _, dir := range a.libraryFolders {
 		prefix := dir + string(os.PathSeparator)
@@ -1140,29 +2376,46 @@ func (a *playerApp) removeAlbum(key string) {
 	}
 	a.libraryFolders = keptFolders
 	a.tracks = kept
+	delete(a.albumBedMix, key)
 	a.tracksRev.Update(func(n int) int { return n + 1 })
 
 	if removingCurrent {
+		wasPlaying := a.playing.Peek()
+		inLibrary := a.coreMode.Peek() == modeLibrary
 		a.audioMu.Lock()
-		a.closeAudioLocked()
+		a.audioGen++
+		a.audioTrackID = ""
 		a.audioMu.Unlock()
-		a.playing.Set(false)
-		// Fall back to first remaining loaded album (Garden Hours is always loaded).
-		for _, nextAlb := range buildAlbumSummaries(a.tracks, a.remoteAlbums) {
+		a.mixerBus.SetLocalTrack(nil, nil)
+
+		nextIdx := -1
+		for _, nextAlb := range buildAlbumSummaries(a.tracks) {
 			if nextAlb.firstIdx >= 0 {
 				a.activeAlbum.Set(nextAlb.key)
 				a.currentIdx.Set(nextAlb.firstIdx)
 				a.duration.Set(a.tracks[nextAlb.firstIdx].duration)
-				if nextAlb.builtin {
-					a.position.Set(initialTrackPos)
-				} else {
-					a.position.Set(0)
-				}
+				a.position.Set(0)
+				nextIdx = nextAlb.firstIdx
 				break
 			}
 		}
+		a.applyAlbumBedMixIfPinned()
+		if inLibrary && wasPlaying {
+			if nextIdx >= 0 {
+				if err := a.syncLocalTrackToMixer(nextIdx, 0); err != nil {
+					a.handleLocalLoadError(a.tracks[nextIdx], err)
+				} else {
+					a.syncNowPlaying()
+					a.syncTray()
+				}
+			} else {
+				a.pause()
+			}
+		} else {
+			a.syncNowPlaying()
+			a.syncTray()
+		}
 	} else {
-		// Re-locate current track index after slice compaction.
 		for i, tr := range a.tracks {
 			if tr.id == curID {
 				a.currentIdx.Set(i)
@@ -1173,10 +2426,28 @@ func (a *playerApp) removeAlbum(key string) {
 			a.activeAlbum.Set(a.currentTrack(false).albumKey)
 		}
 	}
+	a.syncAlbumPinFlag()
 	a.saveLibrary()
+	a.persistState()
 	if a.progEl.Valid() {
 		a.progEl.Repaint()
 	}
+}
+
+func (a *playerApp) nextAction(autoplay bool) {
+	if a.coreMode.Peek() == modeSoundscape {
+		a.cycleSoundscape(+1)
+		return
+	}
+	a.nextTrack(autoplay)
+}
+
+func (a *playerApp) prevAction(autoplay bool) {
+	if a.coreMode.Peek() == modeSoundscape {
+		a.cycleSoundscape(-1)
+		return
+	}
+	a.prevTrack(autoplay)
 }
 
 func (a *playerApp) nextTrack(autoplay bool) {
@@ -1209,7 +2480,10 @@ func (a *playerApp) prevTrack(autoplay bool) {
 	a.selectTrack(prevIdx, autoplay)
 }
 
-func (a *playerApp) seekTo(d time.Duration) {
+func (a *playerApp) seekTo(d time.Duration) bool {
+	if a.coreMode.Peek() != modeLibrary {
+		return false
+	}
 	dur := a.duration.Peek()
 	if d < 0 {
 		d = 0
@@ -1217,27 +2491,44 @@ func (a *playerApp) seekTo(d time.Duration) {
 	if d > dur {
 		d = dur
 	}
-	a.position.Set(d)
-	a.audioMu.Lock()
-	if a.audioPlayer != nil {
-		a.audioPlayer.Seek(d)
-		if a.win != nil {
-			mygo.NowPlaying.Sync()
+	if err := a.mixerBus.SeekLocal(d); err != nil {
+		log.Printf("swell: seek failed: %v", err)
+		actual := a.mixerBus.LocalPosition()
+		if actual < 0 {
+			actual = a.position.Peek()
 		}
+		if dur > 0 && actual > dur {
+			actual = dur
+		}
+		a.position.Set(actual)
+		if !a.headless && a.win != nil {
+			st := mygo.PlaybackPaused
+			if a.playing.Peek() {
+				st = mygo.PlaybackPlaying
+			}
+			mygo.NowPlaying.SetPlayback(st, actual)
+		}
+		if a.progEl.Valid() {
+			a.progEl.Repaint()
+		}
+		return false
 	}
-	a.audioMu.Unlock()
+	a.position.Set(d)
+	if !a.headless && a.win != nil {
+		st := mygo.PlaybackPaused
+		if a.playing.Peek() {
+			st = mygo.PlaybackPlaying
+		}
+		mygo.NowPlaying.SetPlayback(st, d)
+	}
 	if a.progEl.Valid() {
 		a.progEl.Repaint()
 	}
+	return true
 }
 
 func (a *playerApp) setVolume(v float64) {
-	if v < 0 {
-		v = 0
-	}
-	if v > 1 {
-		v = 1
-	}
+	v = clampF64(v, 0, 1)
 	a.volume.Set(v)
 	if v > 0.001 {
 		a.lastVolume = v
@@ -1246,8 +2537,8 @@ func (a *playerApp) setVolume(v float64) {
 		}
 	}
 	a.audioMu.Lock()
-	if a.audioPlayer != nil {
-		a.audioPlayer.SetVolume(a.effectiveVolume())
+	if a.audioPly != nil {
+		a.audioPly.SetVolume(a.effectiveVolume())
 	}
 	a.audioMu.Unlock()
 	if a.volEl.Valid() {
@@ -1270,8 +2561,8 @@ func (a *playerApp) toggleMute() {
 		a.muted.Set(true)
 	}
 	a.audioMu.Lock()
-	if a.audioPlayer != nil {
-		a.audioPlayer.SetVolume(a.effectiveVolume())
+	if a.audioPly != nil {
+		a.audioPly.SetVolume(a.effectiveVolume())
 	}
 	a.audioMu.Unlock()
 	if a.volEl.Valid() {
@@ -1329,15 +2620,48 @@ func (a *playerApp) rescanFolders() {
 	a.importPaths(append([]string(nil), a.libraryFolders...), false, false)
 }
 
-func (a *playerApp) importFiles(paths []string, playFirst bool) {
-	a.importPaths(paths, playFirst, false)
+func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
+	_ = a.importPathsWithDone(paths, playFirst, silent, nil)
 }
 
-func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
+// importPathsWithDone executes an arbitrary ordered slice of audio paths and
+// .swellpreset files strictly in arrival order, coalescing only contiguous
+// audio paths and waiting for async scans before continuing to subsequent segments.
+func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent bool, onDone func()) bool {
 	if len(paths) == 0 {
-		return
+		return false
 	}
-	// Snapshot existing local tracks by path so scanning never touches UI state off-thread.
+	for i := 0; i < len(paths); {
+		if isPresetFilePath(paths[i]) {
+			a.importPresetFile(paths[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(paths) && !isPresetFilePath(paths[i]) {
+			i++
+		}
+		batch := append([]string(nil), paths[start:i]...)
+		rest := append([]string(nil), paths[i:]...)
+		next := onDone
+		if len(rest) > 0 {
+			next = func() {
+				if !a.importPathsWithDone(rest, playFirst, silent, onDone) && onDone != nil {
+					onDone()
+				}
+			}
+		}
+		if a.importAudioBatch(batch, playFirst, silent, next) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *playerApp) importAudioBatch(paths []string, playFirst bool, silent bool, onDone func()) bool {
+	if len(paths) == 0 {
+		return false
+	}
 	existingByPath := make(map[string]track, len(a.tracks))
 	for _, tr := range a.tracks {
 		if tr.path != "" {
@@ -1377,7 +2701,8 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 			if firstExistingPath != "" && playFirst {
 				for i, tr := range a.tracks {
 					if tr.path == firstExistingPath {
-						a.showAlbums.Set(false)
+						a.setCoreMode(modeLibrary)
+						a.rightSub.Set(subViewMain)
 						a.selectTrack(i, true)
 						return
 					}
@@ -1426,7 +2751,6 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 		a.tracks = merged
 		a.tracksRev.Update(func(n int) int { return n + 1 })
 
-		// Re-anchor currentIdx to the same track after sorting.
 		for i, tr := range a.tracks {
 			if tr.id == curID {
 				a.currentIdx.Set(i)
@@ -1434,17 +2758,30 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 			}
 		}
 
-		// Locate first track of the first newly added album in sorted order.
+		addedPaths := make(map[string]bool, len(added))
+		for _, tr := range added {
+			if tr.path != "" {
+				addedPaths[tr.path] = true
+			}
+		}
+
 		firstNewIdx := -1
 		for i, tr := range a.tracks {
-			if albumSet[tr.albumKey] {
+			if tr.path != "" && addedPaths[tr.path] {
 				firstNewIdx = i
 				break
 			}
 		}
 		if playFirst && firstNewIdx >= 0 {
+			if a.resetActive.Peek() {
+				a.exitResetMode(false)
+			}
+			a.timerPickerOpen.Set(false)
+			a.coreMode.Set(modeLibrary)
+			a.mixerBus.SetMode(modeLibrary)
 			a.activeAlbum.Set(a.tracks[firstNewIdx].albumKey)
-			a.showAlbums.Set(false)
+			a.applyAlbumBedMixIfPinned()
+			a.rightSub.Set(subViewMain)
 			a.selectTrack(firstNewIdx, true)
 		}
 		a.saveLibrary()
@@ -1463,20 +2800,27 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 		}
 	}
 
-	if a.headless || a.c == nil {
+	if (a.headless && !a.asyncImportInTests) || a.c == nil {
 		added, dirs, existing := scan()
 		apply(added, dirs, existing)
-		return
+		return false
 	}
 
+	c := a.c
 	a.loadingMsg.Set("Scanning…")
 	go func() {
 		added, dirs, existing := scan()
-		if a.c != nil {
-			a.c.Post(func() { apply(added, dirs, existing) })
-		}
+		c.Post(func() {
+			apply(added, dirs, existing)
+			if onDone != nil {
+				onDone()
+			}
+		})
 	}()
+	return true
 }
+
+// ---------- Wave Interaction, Frame Loop & Shader Render ----------
 
 func (a *playerApp) reduceMotion() bool {
 	return a.c != nil && a.c.Preferences().ReduceMotion
@@ -1484,11 +2828,8 @@ func (a *playerApp) reduceMotion() bool {
 
 func (a *playerApp) spawnBeatRipple(strong bool) {
 	a.dropSeq++
-	// Golden-ratio quasi-random placement spreads raindrops naturally across the
-	// whole glass (favoring the open lower-right pane while letting rings glide
-	// across the left obsidian seam too).
 	u := float32(math.Mod(float64(a.dropSeq)*0.61803398875+0.27+a.rng.Float64()*0.14, 0.84)) + 0.08
-	v := float32(math.Mod(float64(a.dropSeq)*0.38196601125+0.36+a.rng.Float64()*0.18, 0.80)) + 0.12
+	v := float32(math.Mod(float64(a.dropSeq)*0.38196601125+0.52+a.rng.Float64()*0.18, 0.72)) + 0.20
 	if strong {
 		a.wave.Drop(u, v, 8.5+a.rng.Float32()*2.5, -(0.52 + a.rng.Float32()*0.20))
 	} else {
@@ -1564,57 +2905,239 @@ func (a *playerApp) onCardPress(ev ui.PointerEvent) {
 	a.wake()
 }
 
+func (a *playerApp) advancePreviewClock(delta time.Duration) {
+	if delta <= 0 || a.previewFeature.Peek() == "" {
+		return
+	}
+	prevSec := int64(a.previewRemExact / time.Second)
+	a.previewRemExact -= delta
+	if a.previewRemExact <= 0 {
+		a.endProPreview()
+	} else if int64(a.previewRemExact/time.Second) != prevSec {
+		a.previewRemaining.Set(a.previewRemExact)
+	}
+}
+
+// advanceActiveClocks advances all exact playback timers, pure-local focus stats,
+// and periodic runtime license expiration checks without sub-second frame truncation.
+func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time) {
+	if frameDelta <= 0 {
+		return
+	}
+	if now.IsZero() {
+		now = a.now()
+	}
+
+	// Periodically re-check license/trial expiry while the app stays open.
+	a.licenseCheckAccum += frameDelta.Seconds()
+	if a.licenseCheckAccum >= 10.0 {
+		a.licenseCheckAccum = 0
+		a.refreshLicenseState(now)
+	}
+
+	if a.resetActive.Peek() {
+		// Split delta cleanly at the Reset completion boundary so any overflow
+		// time carries over seamlessly into focus timing & stats without loss.
+		step := frameDelta
+		var overflow time.Duration
+		if a.resetRemExact <= frameDelta {
+			step = max(a.resetRemExact, 0)
+			overflow = frameDelta - step
+		}
+		a.breathElapsedSec += step.Seconds()
+		env, expanding := a.updateBreathReadout(a.breathElapsedSec)
+		a.synth.SetBreathEnvelope(env)
+		if !a.reduceMotion() && expanding && now.Sub(a.lastBreathRipple) > 780*time.Millisecond {
+			a.wave.BreathePulse(0.56, 0.50, 10+float32(env)*18, 9.5, -0.24)
+			a.lastBreathRipple = now
+		}
+		prevSec := int64(a.resetRemExact / time.Second)
+		a.resetRemExact -= step
+		a.advancePreviewClock(step)
+		if a.resetRemExact <= 0 {
+			a.resetRemExact = 0
+			a.resetRemaining.Set(0)
+			a.exitResetMode(true)
+			if overflow > 0 && a.playing.Peek() && !a.resetActive.Peek() {
+				a.advanceActiveClocks(overflow, now)
+			}
+			return
+		}
+		if int64(a.resetRemExact/time.Second) != prevSec {
+			a.resetRemaining.Set(a.resetRemExact)
+			a.syncTray()
+		}
+		return
+	}
+
+	wallDt := frameDelta.Seconds()
+	needTraySync := false
+
+	// Accumulate pure-local daily focus time and independent per-soundscape listening time.
+	a.focusAccumSec += wallDt
+	a.focusSaveAccum += wallDt
+	if a.focusAccumSec >= 1.0 {
+		add := int(a.focusAccumSec)
+		a.focusAccumSec -= float64(add)
+		today := now.Format("2006-01-02")
+		a.dailyFocusSec[today] += add
+		if a.dailyFocusSec[today]%60 < add {
+			a.statsRev.Update(func(n int) int { return n + 1 })
+			needTraySync = true
+		}
+	}
+	if a.coreMode.Peek() == modeSoundscape {
+		if sc := a.activeScene.Peek(); sc >= 0 && sc < 4 {
+			id := soundscapes[sc].id
+			a.sceneFocusAccum[id] += wallDt
+			if a.sceneFocusAccum[id] >= 1.0 {
+				addSc := int(a.sceneFocusAccum[id])
+				a.sceneFocusAccum[id] -= float64(addSc)
+				a.sceneFocusSec[id] += addSc
+			}
+		}
+	}
+	if a.focusSaveAccum >= focusStatsFlushStep.Seconds() {
+		a.focusSaveAccum = 0
+		a.persistState()
+	}
+
+	// Mode-specific clock progression.
+	if a.coreMode.Peek() == modeSoundscape {
+		mins := a.timerMin.Peek()
+		if mins > 0 {
+			sessionDur := time.Duration(mins) * time.Minute
+			prevSec := int64(a.timerRemExact / time.Second)
+			prevTrayMin := trayCountdownMinutes(a.timerRemExact)
+			a.timerRemExact -= frameDelta
+			if a.timerRemExact <= 0 {
+				for a.timerRemExact <= 0 {
+					a.synth.TriggerChime()
+					a.totalSessions++
+					a.timerRemExact += sessionDur
+				}
+				a.statsRev.Update(func(n int) int { return n + 1 })
+				a.timerRemaining.Set(a.timerRemExact)
+				a.persistState()
+				needTraySync = true
+				if a.progEl.Valid() {
+					a.progEl.Repaint()
+				}
+			} else if int64(a.timerRemExact/time.Second) != prevSec {
+				a.timerRemaining.Set(a.timerRemExact)
+				if trayCountdownMinutes(a.timerRemExact) != prevTrayMin {
+					needTraySync = true
+				}
+				if a.progEl.Valid() {
+					a.progEl.Repaint()
+				}
+			}
+		} else {
+			prevSec := int64(a.flowElapsedExact / time.Second)
+			a.flowElapsedExact += frameDelta
+			if int64(a.flowElapsedExact/time.Second) != prevSec {
+				a.flowElapsed.Set(a.flowElapsedExact)
+			}
+		}
+	} else {
+		var pos time.Duration
+		a.audioMu.Lock()
+		if a.audioPly != nil {
+			pos = a.mixerBus.LocalPosition()
+		} else {
+			pos = a.position.Peek() + frameDelta
+		}
+		a.audioMu.Unlock()
+		dur := a.duration.Peek()
+		if dur > 0 && pos > dur {
+			pos = dur
+		}
+		if !a.draggingProg && pos != a.position.Peek() {
+			prev := a.position.Peek()
+			if a.audioPly == nil || pos/time.Second != prev/time.Second || (pos-prev).Abs() >= 80*time.Millisecond {
+				a.position.Set(pos)
+				if a.progEl.Valid() {
+					a.progEl.Repaint()
+				}
+			}
+		}
+	}
+
+	// Contextual 3-min non-blocking Pro preview countdown.
+	syncsBeforePreview := a.traySyncCount
+	a.advancePreviewClock(frameDelta)
+
+	// Sync Menu Bar ONCE after all timer, stat, and entitlement updates have settled.
+	if needTraySync && a.traySyncCount == syncsBeforePreview {
+		a.syncTray()
+	}
+}
+
 func (a *playerApp) tick(f ui.Frame) bool {
 	if a.freezeTick {
 		return false
 	}
-	dt := min(f.Delta.Seconds(), 0.08)
-	if dt < 0 {
-		dt = 0
+	frameDelta := f.Delta
+	if frameDelta < 0 {
+		frameDelta = 0
 	}
+	dt := min(frameDelta.Seconds(), 0.08)
 	reduce := a.reduceMotion()
-
-	// 1. Sync playback clock & real-time FFT metering.
 	isPlaying := a.playing.Peek()
+	inReset := a.resetActive.Peek()
+
 	var targetBands [9]float32
 	var targetGlow float32
+
+	clockNow := f.Now
+	if clockNow.IsZero() {
+		clockNow = a.now()
+	}
+
 	if isPlaying {
-		var pos time.Duration
+		// 1. Advance exact timers & pure-local focus stats (deduplicated against background ticker).
+		clockDelta := frameDelta
+		if !a.headless {
+			if !a.lastClockAt.IsZero() {
+				clockDelta = clockNow.Sub(a.lastClockAt)
+				if clockDelta < 0 {
+					clockDelta = 0
+				}
+			}
+			a.lastClockAt = clockNow
+		}
+		a.advanceActiveClocks(clockDelta, clockNow)
+		inReset = a.resetActive.Peek()
+	} else if frameDelta > 0 {
+		// Even while paused, periodically re-check license/trial expiry.
+		a.licenseCheckAccum += frameDelta.Seconds()
+		if a.licenseCheckAccum >= 10.0 {
+			a.licenseCheckAccum = 0
+			a.refreshLicenseState(clockNow)
+		}
+	}
+
+	if isPlaying {
+		// 2. Real-time FFT metering from Audio Engine v2 master bus.
 		var snap meterFrame
 		a.audioMu.Lock()
-		if a.audioPlayer != nil {
-			pos = a.audioPlayer.Position()
-			if a.audioMeter != nil {
-				snap = a.audioMeter.At(pos)
-			}
+		if a.audioMeter != nil {
+			snap = a.audioMeter.Latest()
 		} else {
-			// Headless simulation fallback for tests/renders.
-			pos = a.position.Peek() + f.Delta
-			sec := pos.Seconds()
+			sec := float64(f.Now.UnixNano()) * 1e-9
 			for i := range 9 {
-				targetBands[i] = float32(0.28 + 0.58*math.Abs(math.Sin(sec*(1.8+float64(i)*0.47)+float64(i)*0.9)))
+				targetBands[i] = float32(0.28 + 0.56*math.Abs(math.Sin(sec*(1.8+float64(i)*0.47)+float64(i)*0.9)))
 			}
 			snap.bands = targetBands
-			snap.rms = 0.45
+			snap.rms = 0.44
 		}
 		a.audioMu.Unlock()
 
-		dur := a.duration.Peek()
-		if pos > dur {
-			pos = dur
-		}
-		if !a.draggingProg && (pos/time.Second != a.position.Peek()/time.Second || (pos-a.position.Peek()).Abs() >= 80*time.Millisecond) {
-			a.position.Set(pos)
-			if a.progEl.Valid() {
-				a.progEl.Repaint()
-			}
-		}
 		targetBands = snap.bands
 		targetGlow = snap.rms
 
-		// Adaptive spectral-flux onset detector -> bass hits drop wide ripples,
-		// chimes/plucks drop fine delicate droplets.
-		if !reduce && snap.rms > 0.015 {
+		// Spectral-flux onset raindrops (suppressed in Reset mode so breath rings stay pure).
+		if !reduce && !inReset && snap.rms > 0.015 {
 			a.bassAvg = a.bassAvg*0.88 + snap.bass*0.12
 			a.chimeAvg = a.chimeAvg*0.86 + snap.chime*0.14
 			bassFlux := snap.bass - a.prevBass
@@ -1629,9 +3152,17 @@ func (a *playerApp) tick(f ui.Frame) bool {
 			a.prevBass = snap.bass
 			a.prevChime = snap.chime
 		}
+
+		// Gentle ambient rain visual micro-droplets (25-35% amplitude of musical drops).
+		if !reduce && !inReset && a.bedKind.Peek() == bedRain && a.bedLevel.Peek() > 0.05 && f.Now.Sub(a.lastRainVisual) > 650*time.Millisecond {
+			u := 0.12 + a.rng.Float32()*0.78
+			v := 0.64 + a.rng.Float32()*0.26
+			a.wave.Drop(u, v, 3.6+a.rng.Float32()*1.4, -0.14*float32(a.bedLevel.Peek()+0.35))
+			a.lastRainVisual = f.Now
+		}
 	}
 
-	// Smooth 9-dot bar levels (snappy attack, silky decay).
+	// Smooth 9-dot bar levels.
 	dotsMoving := false
 	for i := range 9 {
 		cur := a.bands[i]
@@ -1657,7 +3188,7 @@ func (a *playerApp) tick(f ui.Frame) bool {
 		a.dotsEl.Repaint()
 	}
 
-	// 2. Smoothly damp L0 background parallax.
+	// Smoothly damp L0 background parallax.
 	parMoving := false
 	if reduce {
 		a.parX, a.parY = 0, 0
@@ -1674,7 +3205,7 @@ func (a *playerApp) tick(f ui.Frame) bool {
 		}
 	}
 
-	// 3. Advance fixed-timestep 2D wave solver.
+	// Advance fixed-timestep 2D wave solver.
 	waveChanged := false
 	if !reduce {
 		waveChanged = a.wave.Advance(dt)
@@ -1691,15 +3222,30 @@ func (a *playerApp) tick(f ui.Frame) bool {
 		a.root.Repaint()
 	}
 
-	// Stop requesting display frames once completely idle and paused (0% idle GPU).
+	// 0% idle GPU contract: stop display frame loop once calm and paused.
 	return !a.shaderOnCPU && (isPlaying || a.wave.Active() || parMoving || dotsMoving)
+}
+
+func (a *playerApp) ensureShaderSlots() *shader.Shader {
+	gs := getGlassShader()
+	if a.shaderVals == nil {
+		a.shaderVals = gs.NewValues()
+		a.uCardRect = gs.Uniform("CardRect")
+		a.uRadius = gs.Uniform("Radius")
+		a.uParallax = gs.Uniform("Parallax")
+		a.uWaveGain = gs.Uniform("WaveGain")
+		a.uGlow = gs.Uniform("Glow")
+		a.uThemeTint = gs.Uniform("ThemeTint")
+		a.uObsidianCol = gs.Uniform("ObsidianCol")
+		a.uRimTint = gs.Uniform("RimTint")
+	}
+	return gs
 }
 
 func (a *playerApp) drawStage(p *ui.Painter, r ui.Rect) {
 	cb := a.cardEl.Bounds()
 	card := ui.Rect{X: cb.X - r.X, Y: cb.Y - r.Y, W: cb.W, H: cb.H}
 	if card.W <= 1 || card.H <= 1 {
-		// Safe fallback before first layout pass completes.
 		cw := min(r.W*0.563, r.H*0.817*1.101)
 		ch := cw / 1.101
 		card = ui.Rect{X: (r.W - cw) * 0.5, Y: (r.H - ch) * 0.5, W: cw, H: ch}
@@ -1709,14 +3255,17 @@ func (a *playerApp) drawStage(p *ui.Painter, r ui.Rect) {
 		radius = 32
 	}
 
-	// On software/test renderers, paint a clean lightweight fallback so ui.Tester stays instant.
 	wasCPU := a.shaderOnCPU
 	if a.shaderOnCPU = !p.Accelerated() && !a.forceShader; a.shaderOnCPU {
 		p.Image(a.gardenBmp, r, ui.Cover)
 		p.Shadow(card, radius, 0, 22, 54, 0, rgba(0, 0, 0, 0.45))
 		p.Clip(card, radius, func() {
 			p.Fill(card, rgba(255, 255, 255, 0.14), 0)
-			p.Fill(ui.Rect{X: card.X, Y: card.Y, W: card.W * 0.39, H: card.H}, rgba(7, 7, 7, 0.96), 0)
+			obsAlpha := float32(0.96)
+			if a.resetActive.Peek() {
+				obsAlpha = 0.42
+			}
+			p.Fill(ui.Rect{X: card.X, Y: card.Y, W: card.W * 0.39, H: card.H}, rgba(7, 7, 7, obsAlpha), 0)
 		})
 		p.Border(card, rgba(255, 255, 255, 0.42), 1.2, radius)
 		return
@@ -1725,19 +3274,29 @@ func (a *playerApp) drawStage(p *ui.Painter, r ui.Rect) {
 		a.wake()
 	}
 
+	gs := a.ensureShaderSlots()
 	a.wave.Upload()
 	waveGain := float32(1.0)
 	if a.reduceMotion() {
 		waveGain = 0.0
 	}
+	ts := themeByID(a.activeTheme.Peek())
+	obsAlpha := float32(1.0)
+	if a.resetActive.Peek() {
+		obsAlpha = 0.38
+	}
+
 	a.shaderVals.
 		Vec4(a.uCardRect, card.X, card.Y, card.W, card.H).
 		Float(a.uRadius, radius).
 		Vec2(a.uParallax, a.parX, a.parY).
 		Float(a.uWaveGain, waveGain).
-		Float(a.uGlow, a.glow)
+		Float(a.uGlow, a.glow).
+		Vec4(a.uThemeTint, ts.tintRGB[0], ts.tintRGB[1], ts.tintRGB[2], ts.sunLift).
+		Vec4(a.uObsidianCol, ts.obsidianRGB[0], ts.obsidianRGB[1], ts.obsidianRGB[2], obsAlpha).
+		Vec4(a.uRimTint, ts.rimRGB[0], ts.rimRGB[1], ts.rimRGB[2], 1.0)
 
-	glassShader.Draw(p, r, shader.Options{
+	gs.Draw(p, r, shader.Options{
 		Values: a.shaderVals,
 		Images: [4]*ui.Bitmap{a.gardenBmp, a.wave.bmp},
 	})
@@ -1748,26 +3307,21 @@ func main() {
 		return
 	}
 
+	// Precompile the liquid-glass Metal shader eagerly on real app launch.
+	_ = getGlassShader()
 	app := newPlayerApp(false)
 
-	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, _ time.Duration) {
+	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		if app.c == nil {
 			return
 		}
-		switch cmd {
-		case mygo.MediaNext:
-			app.c.Post(func() { app.nextTrack(true) })
-		case mygo.MediaPrevious:
-			app.c.Post(func() { app.prevTrack(true) })
-		}
+		app.c.Post(func() { app.handleMediaCommand(cmd, pos) })
 	})
 
-	mygo.App.OnOpenFile(func(path string) {
-		if app.c == nil {
-			return
-		}
-		app.c.Post(func() { app.importPaths([]string{path}, true, false) })
-	})
+	// Register URL & file open listeners BEFORE App.Run() so cold-launch
+	// swell:// Shortcuts and double-clicked audio/preset files are never missed.
+	mygo.App.OnOpenURL(app.enqueueOpenURL)
+	mygo.App.OnOpenFile(app.enqueueOpenFile)
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -1783,6 +3337,8 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win = win
+		app.tray = initTrayAndShortcuts(app)
+		initAutomation(app)
 		win.OnClosed(func() {
 			app.close()
 		})
