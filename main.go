@@ -166,10 +166,9 @@ type playerApp struct {
 	traySyncCount       int
 	lastSyncedTrayTitle string
 
-	// Cold-launch URL / file events arriving before UI context mounts.
-	pendingMu    sync.Mutex
-	pendingURLs  []string
-	pendingFiles []string
+	// Cold-launch URL / file events arriving before UI context mounts (strict FIFO order).
+	pendingMu       sync.Mutex
+	pendingLaunches []pendingLaunchEvent
 
 	// Transparent licensing & 3-min non-blocking Pro contextual preview.
 	licenseTierSig    *ui.Signal[licenseTier]
@@ -226,6 +225,18 @@ type playerApp struct {
 	headless    bool
 	forceShader bool
 	freezeTick  bool
+}
+
+type launchEventKind int
+
+const (
+	launchEventURL launchEventKind = iota
+	launchEventFile
+)
+
+type pendingLaunchEvent struct {
+	kind  launchEventKind
+	value string
 }
 
 // committedProfile holds the user's persisted preferences separately from
@@ -1059,6 +1070,16 @@ func (a *playerApp) currentPresetSnapshot(name string) soundscapePreset {
 			name += " · " + bedDisplayName(b, zh)
 		}
 	}
+	bed1 := a.bedKind.Peek()
+	bed1Lvl := a.bedLevel.Peek()
+	if bed1 == bedOff {
+		bed1Lvl = 0
+	}
+	bed2 := a.bed2Kind.Peek()
+	bed2Lvl := a.bed2Level.Peek()
+	if bed2 == bedOff {
+		bed2Lvl = 0
+	}
 	return soundscapePreset{
 		Version:  1,
 		Name:     name,
@@ -1066,11 +1087,11 @@ func (a *playerApp) currentPresetSnapshot(name string) soundscapePreset {
 		Density:  a.sculptDensity.Peek(),
 		Warmth:   a.sculptWarmth.Peek(),
 		Pulse:    a.sculptPulse.Peek(),
-		BedKind:  a.bedKind.Peek(),
-		BedLevel: a.bedLevel.Peek(),
+		BedKind:  bed1,
+		BedLevel: bed1Lvl,
 		BedTone:  a.bedTone.Peek(),
-		Bed2Kind: a.bed2Kind.Peek(),
-		Bed2Lvl:  a.bed2Level.Peek(),
+		Bed2Kind: bed2,
+		Bed2Lvl:  bed2Lvl,
 		Theme:    a.activeTheme.Peek(),
 	}
 }
@@ -1109,16 +1130,18 @@ func (a *playerApp) applyPreset(p soundscapePreset) {
 		a.selectSoundscape(idx, a.playing.Peek())
 	}
 	a.setSculpt(p.Density, p.Warmth, p.Pulse)
-	if p.BedKind != "" {
+	if p.BedKind == "" || p.BedKind == bedOff {
+		a.setBedKind(bedOff)
+	} else {
 		a.setBedKind(p.BedKind)
 		a.setBedLevel(p.BedLevel)
 		a.setBedTone(p.BedTone)
 	}
-	if p.Bed2Kind != "" {
+	if p.Bed2Kind == "" || p.Bed2Kind == bedOff {
+		a.setBed2Kind(bedOff)
+	} else {
 		a.setBed2Kind(p.Bed2Kind)
 		a.setBed2Level(p.Bed2Lvl)
-	} else {
-		a.setBed2Kind(bedOff)
 	}
 	if p.Theme != "" {
 		a.setTheme(p.Theme)
@@ -2055,19 +2078,26 @@ func (a *playerApp) trayTitleForState() string {
 func (a *playerApp) attachUIContext(c *ui.Context) {
 	a.pendingMu.Lock()
 	a.c = c
-	urls := a.pendingURLs
-	a.pendingURLs = nil
-	files := a.pendingFiles
-	a.pendingFiles = nil
+	events := a.pendingLaunches
+	a.pendingLaunches = nil
 	a.pendingMu.Unlock()
 
-	if c != nil && (len(urls) > 0 || len(files) > 0) {
+	if c != nil && len(events) > 0 {
 		c.Post(func() {
-			for _, raw := range urls {
-				a.handleDeepLink(raw)
-			}
-			if len(files) > 0 {
-				a.importPaths(files, true, false)
+			for i := 0; i < len(events); {
+				ev := events[i]
+				if ev.kind == launchEventURL {
+					a.handleDeepLink(ev.value)
+					i++
+					continue
+				}
+				// Coalesce adjacent file events while preserving strict FIFO order vs URLs.
+				var batch []string
+				for i < len(events) && events[i].kind == launchEventFile {
+					batch = append(batch, events[i].value)
+					i++
+				}
+				a.importPaths(batch, true, false)
 			}
 		})
 	}
@@ -2080,7 +2110,7 @@ func (a *playerApp) enqueueOpenURL(raw string) {
 	a.pendingMu.Lock()
 	c := a.c
 	if c == nil {
-		a.pendingURLs = append(a.pendingURLs, raw)
+		a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventURL, value: raw})
 		a.pendingMu.Unlock()
 		return
 	}
@@ -2095,7 +2125,7 @@ func (a *playerApp) enqueueOpenFile(path string) {
 	a.pendingMu.Lock()
 	c := a.c
 	if c == nil {
-		a.pendingFiles = append(a.pendingFiles, path)
+		a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventFile, value: path})
 		a.pendingMu.Unlock()
 		return
 	}
@@ -2943,10 +2973,11 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 	}
 
 	// Contextual 3-min non-blocking Pro preview countdown.
+	syncsBeforePreview := a.traySyncCount
 	a.advancePreviewClock(frameDelta)
 
 	// Sync Menu Bar ONCE after all timer, stat, and entitlement updates have settled.
-	if needTraySync {
+	if needTraySync && a.traySyncCount == syncsBeforePreview {
 		a.syncTray()
 	}
 }

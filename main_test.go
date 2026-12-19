@@ -1834,3 +1834,106 @@ func TestRound4ImportAudioWhileInResetExitsReset(t *testing.T) {
 		t.Errorf("owned signal writes: %v", ow)
 	}
 }
+
+// ---------- Round 5 Re-Review Targeted Regression Tests (2 P2 + 1 P3) ----------
+
+func TestRound5ColdLaunchInterleavedFIFOOrder(t *testing.T) {
+	// P2-1: Cold-launch file event followed by URL event MUST replay in strict FIFO order
+	// (e.g. deep_work preset file first, then swell://scene/focus -> final scene is focus).
+	presetPath := filepath.Join(t.TempDir(), "deep.swellpreset")
+	if err := savePresetFile(presetPath, soundscapePreset{
+		Version:  1,
+		Name:     "Deep",
+		SceneID:  "deep_work",
+		Density:  0.38,
+		Warmth:   0.72,
+		Pulse:    0.45,
+		BedKind:  bedRain,
+		BedLevel: 0.22,
+		BedTone:  0.65,
+		Bed2Kind: bedOff,
+		Bed2Lvl:  0,
+		Theme:    themeKaresansui,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newPlayerApp(true)
+	defer a.close()
+	a.enqueueOpenFile(presetPath)
+	a.enqueueOpenURL("swell://scene/focus?play=1")
+
+	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
+	tt.Frame()
+	if a.activeScene.Peek() != 0 || !a.playing.Peek() {
+		t.Fatalf("expected FIFO replay (file then URL) to end on Focus (0) playing, got scene=%d playing=%v",
+			a.activeScene.Peek(), a.playing.Peek())
+	}
+
+	// Reverse order: URL first, then preset file -> final scene must be deep_work (1).
+	a2 := newPlayerApp(true)
+	defer a2.close()
+	a2.enqueueOpenURL("swell://scene/focus?play=0")
+	a2.enqueueOpenFile(presetPath)
+
+	tt2 := ui.NewTester(a2.view, defaultWinW, defaultWinH)
+	tt2.Frame()
+	if a2.activeScene.Peek() != 1 {
+		t.Fatalf("expected FIFO replay (URL then file) to end on Deep Work (1), got scene=%d", a2.activeScene.Peek())
+	}
+}
+
+func TestRound5PresetBedOffStaysOffAndSingleTraySyncWithPreviewExpiry(t *testing.T) {
+	// P2-2: Saving an in-app preset with Bed Off (after default Rain 22%) and re-applying it
+	// must NOT auto-wake Rain via residual bedLevel.
+	a := newPlayerApp(true)
+	defer a.close()
+	a.setBedKind(bedOff)
+	a.saveCurrentPreset("Silent Focus")
+	if len(a.presets) != 1 || a.presets[0].BedKind != bedOff || a.presets[0].BedLevel != 0 {
+		t.Fatalf("expected saved preset with bedOff and bedLevel=0, got %+v", a.presets)
+	}
+	a.setBedKind(bedRain)
+	a.applyPreset(a.presets[0])
+	if a.bedKind.Peek() != bedOff {
+		t.Fatalf("applying Bed Off preset unexpectedly re-enabled bed %s", a.bedKind.Peek())
+	}
+
+	// Even a preset struct with BedKind=bedOff and stale non-zero BedLevel must stay off!
+	a.setBedKind(bedRain)
+	a.applyPreset(soundscapePreset{
+		Version: 1, Name: "Explicit Off", SceneID: "deep_work",
+		Density: 0.38, Warmth: 0.72, Pulse: 0.45,
+		BedKind: bedOff, BedLevel: 0.25, BedTone: 0.65,
+	})
+	if a.bedKind.Peek() != bedOff {
+		t.Fatalf("applyPreset with bedOff + non-zero BedLevel re-enabled bed %s", a.bedKind.Peek())
+	}
+
+	// P3: Simultaneous minute rollover + Pro preview expiry performs exactly ONE syncTray with final state.
+	baseNow := time.Date(2026, 12, 19, 19, 0, 0, 0, time.UTC)
+	a3 := newPlayerApp(true)
+	a3.nowFn = func() time.Time { return baseNow }
+	defer a3.close()
+
+	today := baseNow.Format("2006-01-02")
+	a3.dailyFocusSec[today] = 59
+	a3.setFocusTimer(45)
+	a3.selectSoundscape(2, true) // Light Flow (Pro preview)
+	a3.timerRemExact = 44*time.Minute + 1*time.Second
+	a3.timerRemaining.Set(a3.timerRemExact)
+	a3.previewRemExact = 1 * time.Second
+	a3.previewRemaining.Set(1 * time.Second)
+
+	beforeSyncs := a3.traySyncCount
+	a3.advanceActiveClocks(time.Second, baseNow.Add(time.Second))
+	if a3.activeScene.Peek() == 2 || a3.previewFeature.Peek() != "" {
+		t.Fatalf("expected Pro preview expired and reverted, scene=%d feat=%q", a3.activeScene.Peek(), a3.previewFeature.Peek())
+	}
+	if a3.traySyncCount != beforeSyncs+1 {
+		t.Fatalf("expected exactly 1 deduplicated syncTray on simultaneous rollover + preview expiry, got delta=%d", a3.traySyncCount-beforeSyncs)
+	}
+	if a3.lastSyncedTrayTitle != "44m" {
+		t.Fatalf("expected final synced tray title 44m, got %q", a3.lastSyncedTrayTitle)
+	}
+}
