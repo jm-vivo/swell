@@ -16,25 +16,20 @@ import (
 
 const (
 	builtinAlbumKey = "builtin::garden-hours"
-	libraryVersion  = 1
+	libraryVersion  = 2
 	coverThumbMaxPx = 160
 )
 
-// albumSummary represents one logical album shown in the Albums switcher.
+// albumSummary represents one logical local or built-in album shown in the Library switcher.
 type albumSummary struct {
-	key          string
-	title        string
-	artist       string
-	year         string
-	builtin      bool
-	remote       bool
-	catalog      string // iTunes artist catalog name ("" for local / built-in)
-	badge        string // optional shelf tag, e.g. "Live" or "精選"
-	order        int
-	collectionID int64
-	trackCount   int
-	firstIdx     int
-	cover        *ui.Bitmap
+	key        string
+	title      string
+	artist     string
+	year       string
+	builtin    bool
+	trackCount int
+	firstIdx   int
+	cover      *ui.Bitmap
 }
 
 type storedLibrary struct {
@@ -45,18 +40,20 @@ type storedLibrary struct {
 }
 
 type storedTrack struct {
-	Path        string `json:"path"`
-	Title       string `json:"title"`
-	Artist      string `json:"artist"`
-	AlbumArtist string `json:"albumArtist,omitempty"`
-	Album       string `json:"album"`
-	Year        string `json:"year,omitempty"`
-	TrackNo     int    `json:"trackNo,omitempty"`
-	DiscNo      int    `json:"discNo,omitempty"`
-	Quality     string `json:"quality"`
-	DurationNs  int64  `json:"durationNs"`
-	ModTimeUnix int64  `json:"modTimeUnix,omitempty"`
-	Size        int64  `json:"size,omitempty"`
+	Path          string  `json:"path"`
+	Title         string  `json:"title"`
+	Artist        string  `json:"artist"`
+	AlbumArtist   string  `json:"albumArtist,omitempty"`
+	Album         string  `json:"album"`
+	Year          string  `json:"year,omitempty"`
+	TrackNo       int     `json:"trackNo,omitempty"`
+	DiscNo        int     `json:"discNo,omitempty"`
+	Quality       string  `json:"quality"`
+	DurationNs    int64   `json:"durationNs"`
+	ReplayGainDB  float64 `json:"replayGainDB,omitempty"`
+	HasReplayGain bool    `json:"hasReplayGain,omitempty"`
+	ModTimeUnix   int64   `json:"modTimeUnix,omitempty"`
+	Size          int64   `json:"size,omitempty"`
 }
 
 // coverCache deduplicates decoded GPU bitmaps across tracks sharing identical
@@ -117,6 +114,19 @@ func defaultLibraryPath() string {
 	return filepath.Join(dir, "Swell", "library.json")
 }
 
+// cleanupLegacyITunesCache removes any leftover iTunes preview files cached by
+// pre-commercial prototype builds so zero third-party preview audio remains on disk.
+func cleanupLegacyITunesCache() {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil || cacheDir == "" {
+		return
+	}
+	legacy := filepath.Join(cacheDir, "Swell", "itunes")
+	if _, statErr := os.Stat(legacy); statErr == nil {
+		_ = os.RemoveAll(legacy)
+	}
+}
+
 func makeAlbumKey(artist, album string, builtin bool) string {
 	if builtin {
 		return builtinAlbumKey
@@ -138,7 +148,7 @@ func (t storedTrack) toTrack() track {
 		artist = t.AlbumArtist
 	}
 	if artist == "" {
-		artist = "Local library"
+		artist = "Local Library"
 	}
 	album := t.Album
 	if album == "" {
@@ -149,37 +159,41 @@ func (t storedTrack) toTrack() track {
 		albumArtist = artist
 	}
 	return track{
-		id:          "file:" + t.Path,
-		title:       t.Title,
-		artist:      artist,
-		albumArtist: albumArtist,
-		album:       album,
-		albumKey:    makeAlbumKey(albumArtist, album, false),
-		year:        t.Year,
-		trackNo:     t.TrackNo,
-		discNo:      t.DiscNo,
-		quality:     t.Quality,
-		duration:    time.Duration(t.DurationNs),
-		path:        t.Path,
-		modTimeUnix: t.ModTimeUnix,
-		size:        t.Size,
+		id:            "file:" + t.Path,
+		title:         t.Title,
+		artist:        artist,
+		albumArtist:   albumArtist,
+		album:         album,
+		albumKey:      makeAlbumKey(albumArtist, album, false),
+		year:          t.Year,
+		trackNo:       t.TrackNo,
+		discNo:        t.DiscNo,
+		quality:       t.Quality,
+		duration:      time.Duration(t.DurationNs),
+		path:          t.Path,
+		replayGainDB:  t.ReplayGainDB,
+		hasReplayGain: t.HasReplayGain,
+		modTimeUnix:   t.ModTimeUnix,
+		size:          t.Size,
 	}
 }
 
 func toStoredTrack(t track) storedTrack {
 	return storedTrack{
-		Path:        t.path,
-		Title:       t.title,
-		Artist:      t.artist,
-		AlbumArtist: t.albumArtist,
-		Album:       t.album,
-		Year:        t.year,
-		TrackNo:     t.trackNo,
-		DiscNo:      t.discNo,
-		Quality:     t.quality,
-		DurationNs:  int64(t.duration),
-		ModTimeUnix: t.modTimeUnix,
-		Size:        t.size,
+		Path:          t.path,
+		Title:         t.title,
+		Artist:        t.artist,
+		AlbumArtist:   t.albumArtist,
+		Album:         t.album,
+		Year:          t.year,
+		TrackNo:       t.trackNo,
+		DiscNo:        t.discNo,
+		Quality:       t.quality,
+		DurationNs:    int64(t.duration),
+		ReplayGainDB:  t.replayGainDB,
+		HasReplayGain: t.hasReplayGain,
+		ModTimeUnix:   t.modTimeUnix,
+		Size:          t.size,
 	}
 }
 
@@ -201,6 +215,10 @@ func loadStoredLibrary(path string) (storedLibrary, error) {
 	if lib.Version == 0 {
 		lib.Version = libraryVersion
 	}
+	// Sanitize any legacy pre-commercial remote iTunes album key.
+	if strings.HasPrefix(lib.ActiveAlbum, "itunes::") {
+		lib.ActiveAlbum = ""
+	}
 	return lib, nil
 }
 
@@ -209,6 +227,9 @@ func saveStoredLibrary(path string, lib storedLibrary) error {
 		return nil
 	}
 	lib.Version = libraryVersion
+	if strings.HasPrefix(lib.ActiveAlbum, "itunes::") {
+		lib.ActiveAlbum = ""
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -277,21 +298,15 @@ func collectAudioFiles(inputs []string) (files []string, dirs []string) {
 	return files, dirs
 }
 
-// sortTracksInPlace orders built-in tracks in curated order, local albums first,
-// then remote iTunes albums chronologically, with tracks sorted by (discNo, trackNo, title).
+// sortTracksInPlace orders built-in Garden Hours tracks in curated order and
+// imported local albums cleanly by (artist, year, album, discNo, trackNo, title).
 func sortTracksInPlace(list []track) {
-	groupRank := func(t track) int {
-		if t.builtin {
-			return 0
-		}
-		if !t.isRemote() {
-			return 1
-		}
-		return 2
-	}
 	slices.SortStableFunc(list, func(a, b track) int {
-		if ra, rb := groupRank(a), groupRank(b); ra != rb {
-			return cmpInt(ra, rb)
+		if a.builtin != b.builtin {
+			if a.builtin {
+				return -1
+			}
+			return 1
 		}
 		if a.builtin && b.builtin {
 			return cmpInt(a.preset, b.preset)
@@ -335,13 +350,11 @@ func cmpInt(a, b int) int {
 	return 0
 }
 
-// buildAlbumSummaries groups local, remote iTunes, and built-in albums in order:
-// imported full-length local albums -> official iTunes albums (chronological) -> Garden Hours.
-func buildAlbumSummaries(list []track, remotes []remoteAlbum) []albumSummary {
+// buildAlbumSummaries groups local and built-in albums: imported lossless local
+// albums first, followed by built-in Garden Hours.
+func buildAlbumSummaries(list []track) []albumSummary {
 	byKey := map[string]int{}
-	out := make([]albumSummary, 0, len(remotes)+4)
-
-	// 1. Track-backed local and built-in albums (plus any loaded remote tracks).
+	out := make([]albumSummary, 0, 8)
 	for i, tr := range list {
 		k := tr.albumKey
 		if idx, ok := byKey[k]; ok {
@@ -360,110 +373,25 @@ func buildAlbumSummaries(list []track, remotes []remoteAlbum) []albumSummary {
 		}
 		byKey[k] = len(out)
 		out = append(out, albumSummary{
-			key:          k,
-			title:        tr.album,
-			artist:       artist,
-			year:         tr.year,
-			builtin:      tr.builtin,
-			remote:       tr.isRemote(),
-			collectionID: tr.collectionID,
-			trackCount:   1,
-			firstIdx:     i,
-			cover:        tr.cover,
+			key:        k,
+			title:      tr.album,
+			artist:     artist,
+			year:       tr.year,
+			builtin:    tr.builtin,
+			trackCount: 1,
+			firstIdx:   i,
+			cover:      tr.cover,
 		})
-	}
-
-	// 2. Merge unloaded (or cover-updated) iTunes catalog albums so all studio albums
-	// appear immediately in the switcher and load their tracks lazily on click.
-	for _, ra := range remotes {
-		if idx, ok := byKey[ra.key]; ok {
-			if out[idx].cover == nil && ra.cover != nil {
-				out[idx].cover = ra.cover
-			}
-			if out[idx].year == "" && ra.year != "" {
-				out[idx].year = ra.year
-			}
-			out[idx].remote = true
-			out[idx].collectionID = ra.collectionID
-			out[idx].catalog = ra.catalog
-			out[idx].badge = ra.badge
-			out[idx].order = ra.order
-			if ra.title != "" {
-				out[idx].title = ra.title
-			}
-			continue
-		}
-		byKey[ra.key] = len(out)
-		out = append(out, albumSummary{
-			key:          ra.key,
-			title:        ra.title,
-			artist:       ra.artist,
-			year:         ra.year,
-			remote:       true,
-			catalog:      ra.catalog,
-			badge:        ra.badge,
-			order:        ra.order,
-			collectionID: ra.collectionID,
-			trackCount:   ra.trackCount,
-			firstIdx:     -1,
-			cover:        ra.cover,
-		})
-	}
-
-	rank := func(a albumSummary) int {
-		if a.builtin {
-			return 2
-		}
-		if a.remote {
-			return 1
-		}
-		return 0
 	}
 	slices.SortStableFunc(out, func(a, b albumSummary) int {
-		if ra, rb := rank(a), rank(b); ra != rb {
-			return cmpInt(ra, rb)
-		}
-		if a.remote && b.remote {
-			// Keep each subscribed artist grouped, in catalog release order.
-			if a.catalog != "" && b.catalog != "" && a.order != b.order {
-				return cmpInt(a.order, b.order)
+		if a.builtin != b.builtin {
+			if a.builtin {
+				return 1
 			}
-			if a.year != b.year {
-				return strings.Compare(a.year, b.year)
-			}
+			return -1
 		}
 		return 0
 	})
-	return out
-}
-
-// albumCatalogs lists the iTunes artist catalogs present on the shelf with their
-// album counts, in shelf order.
-func albumCatalogs(albums []albumSummary) (names []string, counts map[string]int) {
-	counts = map[string]int{}
-	for _, al := range albums {
-		if al.catalog == "" {
-			continue
-		}
-		if counts[al.catalog] == 0 {
-			names = append(names, al.catalog)
-		}
-		counts[al.catalog]++
-	}
-	return names, counts
-}
-
-// filterAlbums keeps albums from one catalog; an empty filter keeps everything.
-func filterAlbums(albums []albumSummary, catalog string) []albumSummary {
-	if catalog == "" {
-		return albums
-	}
-	out := make([]albumSummary, 0, len(albums))
-	for _, al := range albums {
-		if al.catalog == catalog {
-			out = append(out, al)
-		}
-	}
 	return out
 }
 

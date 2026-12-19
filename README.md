@@ -1,40 +1,42 @@
 <img src="resources/icon.png" width="72" height="72" alt="Swell icon">
 
-# Swell — MyGo Native Liquid-Glass Music Player
+# Swell — Native Liquid-Glass Focus Soundscape & Lossless Desktop Player
 
-A cross-platform desktop music player built in **pure Go** with [MyGo](https://mygo.run) (`mode: native`, zero WebView, zero CGO), inspired by Scrolltide's **Swell** card: a thick liquid-glass player floating over a golden-hour *karesansui* Zen rock garden.
+A cross-platform desktop focus soundscape and lossless local music player built in **pure Go** with [MyGo](https://mygo.run) (`mode: native`, zero WebView, zero CGO, **0% idle GPU**), floating a thick liquid-glass surface over a golden-hour *karesansui* Zen rock garden.
 
 ## Architecture (Four Visual Layers)
 
 | Layer | Implementation | Details |
 | :--- | :--- | :--- |
-| **L0 Background** | `glass.kage` + `assets/garden.jpg` | Full-bleed silky *karesansui* Zen sand garden with damped pointer parallax (`±1.1%`), warm oblique upper-left sunlight grading, highlight roll-off, and smooth recenter on pointer leave. |
+| **L0 Background** | `glass.kage` + `assets/garden.jpg` | Full-bleed *karesansui* Zen sand garden with damped pointer parallax (`±1.1%`), parameterized `ThemeSpec` grading (`Golden Karesansui`, `Kyoto Moss Rain`, `Nordic Frost`, `Obsidian Dusk`), highlight roll-off, and smooth recenter on pointer leave. |
 | **L1 Drop Shadow** | `glass.kage` | Flush ambient + contact rounded-rect SDF shadow (`+24 DIP` offset) decaying monotonically beneath the locked-center card (`56.3% × 81.7%`, aspect `1.10`, `32 DIP` radius at `1280×800`). |
-| **L2 Liquid Glass** | `wave.go` + `glass.kage` | Fixed `1/60s` float32 2D isotropic wave solver (`160×146`, Neumann reflective boundary, velocity-scaled capsule strokes, damping `0.981`) packed to 16-bit in a double-buffered `RGBA8` `ui.Bitmap`. The GPU Kage shader (Metal / D3D11 / OpenGL / WebGL 2) evaluates exact C¹-continuous `4×4` cubic B-spline analytic gradients, combines them with the static rounded-rect SDF bevel, applies clamped mirrored-edge refraction + restrained `1–2 DIP` RGB dispersion, feathers the left `33.5%–44.5%` toward `#070707` **before** unified glossy specular + Fresnel + directional outer rim shading, and sleeps at 0% GPU when calm and paused. |
-| **L3 Native UI** | `view.go` + `icons.go` | Undistorted `mygo/ui` overlay locked to `cardEl.Bounds()` (specular ribbons glide underneath `Volume 58%` and the play button): asymmetric `~39% / 61%` split, 9-band amber FFT indicator dots, `#fdbc75` `tnum` timer, scrubbable thumb-less progress rail, transport trio, volume slider + mute toggle, `NOW LISTENING` header, dynamic quality metadata, and clickable `Up next` queue. |
+| **L2 Liquid Glass** | `wave.go` + `glass.kage` | Fixed `1/60s` float32 2D isotropic wave solver (`160×146`, Neumann reflective boundary, velocity-scaled capsule strokes, concentric `BreathePulse` generator, damping `0.981`) packed to 16-bit in a double-buffered `RGBA8` `ui.Bitmap`. The GPU Kage shader evaluates exact C¹-continuous `4×4` cubic B-spline analytic gradients, combines them with the static rounded-rect SDF bevel, applies clamped mirrored-edge refraction + restrained `1–2 DIP` RGB dispersion, feathers the left `33.5%–44.5%` obsidian pane **before** unified glossy specular + Fresnel + directional outer rim shading, and sleeps at **0% GPU** when calm and paused. |
+| **L3 Native UI** | `view.go` + `icons.go` + `i18n.go` | Undistorted `mygo/ui` overlay locked to `cardEl.Bounds()`: asymmetric `~39.2% / 60.8%` split preserving the bottom `≥36%` open ripple stage, EN/ZH bilingual UI, dual-core `Soundscapes | Library` switcher, 9-band amber FFT pulse dots, `#fdbc75` `tnum` timer, inline 3D Sculpt & Ambient Bed studio, Reset/Breathe sanctuary, Zen Presentation Mode, pure-local 7-day focus stats, and transparent zero-dark-pattern licensing overlay. |
 
-## Audio & Desktop Features
+## Direction B Core Features
 
-- **Ready to play immediately**: Four built-in deterministic, seekable generative Zen ambient pieces (`Raked Light`, `Stone, Then Water`, `Moss Hours`, `Late Koi`) implemented as a custom `audio.Decoder` (`audio_engine.go`).
-- **Official Apple iTunes catalog & 30-second AAC previews** (`itunes.go`):
-  - Queries Apple's public `itunes.apple.com` Lookup API at runtime for Jay Chou's (周杰倫) studio discography (16 studio albums from *同名專輯* to *太陽之子*), official album artwork, and 30-second AAC previews—zero copyrighted audio bundled in the repository.
-  - **Beyond** (artist `79668659`): a curated allowlist combining 22 canonical studio albums (`beyondStudioAlbums`, *亞拉伯跳舞女郎* 1986 to *Good Time* 1999) plus 9 verified live concert recordings and 3 compilations (`beyondLiveAndCompAlbums`, tagged `Live` / `精選` on the shelf), resolved in one batched collection lookup. Clean titles and original release years override iTunes' reissue/remaster naming and dates. *樂與怒*, *命運派對* and *真的見証* are preloaded.
-  - More artists: append an `artistCatalog` to `artistCatalogs` in `itunes.go`. The Albums shelf groups albums by artist and shows `All · 周杰倫 · Beyond` filter chips once more than one catalog is loaded.
-  - Preloads featured albums (*范特西*, *葉惠美*, *七里香*) on startup, lazy-loads other albums on click, caches metadata/covers/previews under `~/Library/Caches/Swell/itunes/`, and prefetches the next track's preview for instant gapless skips.
-- **Local album library & tag/cover parsing** (`tags.go`, `library.go`):
-  - Import individual tracks (`⌘O`) or **entire nested artist/album folder trees** (`⌘⇧O`, hover `Folder` button, or drag-and-drop folders directly onto the glass).
-  - Pure-Go metadata & embedded artwork parser for **ID3v2.2/2.3/2.4** (UTF-8, UTF-16, and GB18030 Chinese tags + `APIC`), **ID3v1**, **FLAC** (`STREAMINFO` bit depth + `VORBIS_COMMENT` + `PICTURE`), **MP4/M4A** (`ilst` atoms + `covr`), **WAV** (`LIST/INFO` + `id3 `), and **Ogg Vorbis**, with smart folder/filename fallback (`周杰伦/2001 - 范特西/01. 爱在西元前.flac`) and `cover.jpg`/`folder.jpg` discovery.
-  - Persistent local library (`~/Library/Application Support/Swell/library.json`), automatic startup folder rescan, album grouping & track-number ordering, and a sleek right-pane **Albums** switcher (`⌘L`).
-- **Latency-aligned beat raindrops**: `meteringDecoder` runs a 256-point radix-2 FFT per `~21 ms` hop into a frame-indexed ring buffer queried at `player.Position()`, driving both the 9 indicator bars and spectral-flux raindrop ripples (wide drops on low-end hits, delicate droplets on upper chimes).
-- **System media integration**: `mygo.NowPlaying` syncs metadata, artwork, play/pause, seek, and hardware media keys (`Prev`/`Next`).
-- **Shortcuts**: `Space` play/pause · `←`/`→` seek ±10s · `⌘←`/`⌘→` previous/next track · `↑`/`↓` volume ±5% · `M` mute · `⌘O` add files · `⌘⇧O` import album folder · `⌘L` toggle Albums view. Respects system `ReduceMotion`.
+- **Audio Engine v2 — Endless Procedural Soundscapes (`audio_engine.go`)**:
+  - Five 100% offline, deterministic pure-Go DSP soundscapes (**Focus**, **Deep Work**, **Light Flow**, **Calm Reading**, and **Reset · Breathe**) using dual-precision phase accumulators (`Len() == -1`) and three-layer anti-fatigue macro-evolution (Euclidean/Markov micro-phrasing, ~6-min meso tidal breath, ~58-min harmonic color arc).
+  - Real-time 1-pole smoothed **3D Sculpt** controls (**Density**, **Warmth**, **Pulse**) + gentle singing-bowl completion chime.
+  - **7 Procedural Ambient Beds + Dual-Layer Mixing** (`Off`, `Pink`, `Brown`, `Rain`, `Wind`, `Stream`, `Ember`) allowing two simultaneous environmental layers (e.g. `Rain 22% + Ember 14%`) with independent level & low-pass tone shaping, plus subtle raindrop micro-ripples on the glass.
+  - **Custom Soundscape Recipes (`.swellpreset`)**: Save favorite sculpted mixes in 1 click, export/import shareable `.swellpreset` JSON files (or drag-and-drop directly onto the glass).
+- **Dual-Core Mode 2 — Local Lossless × Continuous Ambient Bed (`library.go`, `tags.go`)**:
+  - Pure-Go metadata, ReplayGain (`REPLAYGAIN_TRACK_GAIN` / `REPLAYGAIN_ALBUM_GAIN`), and embedded artwork parser for **FLAC**, **WAV**, **AIFF**, **MP3 (ID3v2 UTF-8/UTF-16/GB18030 & ID3v1)**, **MP4/M4A**, and **Ogg Vorbis**, with folder/filename fallback and `cover.jpg` discovery.
+  - Unified three-track 48 kHz master mixer bus lets you layer **Rain / Wind / Pink noise** continuously underneath your local FLAC/WAV albums—bridging track gaps seamlessly—with per-album **Album Mix** memory.
+- **Desktop Workflow & Focus Rituals (`tray.go`, `state_store.go`)**:
+  - **Light Focus Timer** (`∞ Flow`, `25m`, `45m`, `60m`, `90m`), **3-minute Reset / Breathe** concentric ripple sanctuary (`4-4-6`, `4-7-8`, `4-4-4-4`), **Zen Desk Presentation Mode** (`⌘⇧Z`), **100% local 7-day focus summary** with one-click **1080×1350 (4:5) GPU Calm Recap Card PNG** export (`recap_card.go`), and graceful auto-pause on macOS sleep/screen lock (`automation.go`).
+  - **Deep Link Automation (`swell://`)**: Control Swell from macOS Shortcuts, Focus modes, Raycast, or scripts (`open "swell://scene/deep_work?timer=45&bed=rain&level=25&bed2=ember&level2=14&play=1"`, `swell://reset?rhythm=4-7-8`, `swell://library`, `swell://zen`).
+  - **Native System Menu Bar / Tray** (`mygo.NewTray`) with Retina monochrome ripple icon, live countdown title, quick soundscape/bed/timer switching, and **global shortcuts** (`Ctrl+Alt+Space` play/pause, `Ctrl+Alt+R` Reset breathe, `Ctrl+Alt+S` toggle window).
+  - **Transparent Licensing & Keygen CLI (`cmd/swell-keygen`)**: 7-day no-card full Pro trial, non-blocking 3-minute contextual Pro preview ribbon, offline Ed25519 `SWELL-V1-...` verification, and standalone `cmd/swell-keygen` (`gen-keys`, `sign`, `verify`).
+  - **Zero third-party streaming / zero iTunes preview caching**: 100% copyright-clean end-to-end.
+- **Shortcuts**: `Space` play/pause · `⌘1–5` soundscapes & Reset · `⌘L` toggle Soundscapes/Library · `⌘T` 3D Sculpt & Bed · `⌘B` toggle Ambient Bed · `⌘⇧Z` Zen Mode · `⌘O` add files · `⌘⇧O` import album folder · `⌘←`/`⌘→` prev/next · `←`/`→` seek ±10s · `↑`/`↓` volume ±5% · `M` mute · `Esc` close overlay/sub-view. Respects system `ReduceMotion`.
 
 ## Run, Test & Build
 
 Requires **Go 1.27+** (MyGo CLI is pinned as a Go tool in `go.mod`).
 
 ```bash
-# Run unit & ui.Tester interaction tests
+# Run unit & ui.Tester interaction tests (including reactive hygiene checks)
 go test -v ./...
 
 # Static checks
@@ -46,6 +48,6 @@ go tool mygo dev
 # Build standalone macOS / Windows / Linux package into build/
 go tool mygo build
 
-# (Optional) Render headless GPU verification frames into artifacts/shots/
+# Render headless Metal/GPU golden verification frames into artifacts/shots/
 go run -tags snap . -snap-dir ./artifacts/shots
 ```

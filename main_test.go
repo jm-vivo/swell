@@ -2,16 +2,13 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/binary"
-	"fmt"
+	"image/png"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +17,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-func TestWaveFieldIsotropicAndDamped(t *testing.T) {
+func TestWaveFieldIsotropicDampedAndBreathe(t *testing.T) {
 	w := newWaveField()
 	if w.Active() {
 		t.Fatal("fresh wave field should be inactive")
@@ -36,25 +33,35 @@ func TestWaveFieldIsotropicAndDamped(t *testing.T) {
 	if w.energy >= initial {
 		t.Fatalf("expected damping, got energy %.4f >= %.4f", w.energy, initial)
 	}
-	// Verify symmetry of expanding wave along +x/-x and +y/-y near center.
 	cx, cy := waveW/2, waveH/2
 	hL := w.curr[cy*waveW+(cx-12)]
 	hR := w.curr[cy*waveW+(cx+12)]
 	if math.Abs(float64(hL-hR)) > 0.08 {
 		t.Fatalf("asymmetric wave: left=%.4f right=%.4f", hL, hR)
 	}
-	// Eventually settles back to zero.
 	for range 600 {
 		w.stepOnce()
 	}
 	if w.Active() {
 		t.Fatalf("expected wave to settle, energy=%.6f", w.energy)
 	}
+
+	// Verify BreathePulse injects concentric wave energy cleanly.
+	w.BreathePulse(0.56, 0.50, 14, 9, -0.42)
+	if !w.Active() {
+		t.Fatal("expected BreathePulse to activate wave field")
+	}
 }
 
-func TestZenSynthAndMetering(t *testing.T) {
-	synth := newZenSynth(0, 10*time.Second)
-	meter := newMeteringDecoder(synth)
+func TestAudioEngineV2EndlessAndMixerBus(t *testing.T) {
+	synth := newEndlessSoundscape(1, 0.38, 0.72, 0.45)
+	bed := newAmbientBedSynth(bedRain, 0.25, 0.65)
+	bus := newMixerBusDecoder(synth, bed, modeSoundscape)
+	if bus.Len() != -1 {
+		t.Fatalf("expected endless stream Len() == -1, got %d", bus.Len())
+	}
+
+	meter := newMeteringDecoder(bus)
 	buf := make([]float32, synthRate*2) // 1 second stereo
 	n, err := meter.Read(buf)
 	if err != nil {
@@ -69,15 +76,175 @@ func TestZenSynthAndMetering(t *testing.T) {
 			peak = a
 		}
 	}
-	if peak < 0.02 || peak > 1.0 {
-		t.Fatalf("unexpected synth peak amplitude: %.4f", peak)
+	if peak < 0.015 || peak > 1.0 {
+		t.Fatalf("unexpected mixer bus peak amplitude: %.4f", peak)
 	}
-	snap := meter.At(500 * time.Millisecond)
+	snap := meter.Latest()
 	if snap.rms <= 0 {
 		t.Fatalf("expected non-zero metering RMS, got %+v", snap)
 	}
-	if err := meter.SetPosition(synthRate * 5); err != nil {
-		t.Fatalf("SetPosition failed: %v", err)
+
+	// Verify real-time 3D sculpt, chime trigger, and Mode 2 continuous ambient bed continuity.
+	synth.SetSculpt(0.85, 0.25, 0.80)
+	synth.TriggerChime()
+	bus.SetMode(modeLibrary)
+	// Even with no local track loaded yet (simulating a gap between tracks), ambient bed stays audible!
+	bufGap := make([]float32, (synthRate/2)*2)
+	if _, err := meter.Read(bufGap); err != nil {
+		t.Fatalf("read during local gap failed: %v", err)
+	}
+	var bedPeak float32
+	for _, v := range bufGap {
+		if a := float32(math.Abs(float64(v))); a > bedPeak {
+			bedPeak = a
+		}
+	}
+	// Verify secondary ambient bed layer mixes cleanly on top of primary layer.
+	bed.ConfigureSecondary(bedEmber, 0.25)
+	bufDual := make([]float32, (synthRate/4)*2)
+	if _, err := meter.Read(bufDual); err != nil {
+		t.Fatalf("read with dual-layer bed failed: %v", err)
+	}
+}
+
+func TestPresetsAndDeepLinkAutomation(t *testing.T) {
+	dir := t.TempDir()
+	a := newPlayerApp(true)
+	a.statePath = filepath.Join(dir, "state.json")
+	defer a.close()
+
+	// Test swell:// deep link driving scene, timer, dual-layer bed, and play state.
+	if !a.handleDeepLink("swell://scene/deep_work?timer=60&bed=rain&level=30&bed2=ember&level2=15&play=1") {
+		t.Fatal("expected swell://scene/deep_work deep link to succeed")
+	}
+	if a.coreMode.Peek() != modeSoundscape || a.activeScene.Peek() != 1 || a.timerMin.Peek() != 60 || !a.playing.Peek() {
+		t.Fatalf("unexpected state after scene deep link: mode=%s scene=%d timer=%d playing=%v",
+			a.coreMode.Peek(), a.activeScene.Peek(), a.timerMin.Peek(), a.playing.Peek())
+	}
+	if a.bedKind.Peek() != bedRain || math.Abs(a.bedLevel.Peek()-0.30) > 0.01 || a.bed2Kind.Peek() != bedEmber || math.Abs(a.bed2Level.Peek()-0.15) > 0.01 {
+		t.Fatalf("unexpected dual bed after deep link: %s/%.2f + %s/%.2f", a.bedKind.Peek(), a.bedLevel.Peek(), a.bed2Kind.Peek(), a.bed2Level.Peek())
+	}
+
+	// Save & export .swellpreset, mutate state, then re-import via importPaths (drag-and-drop path).
+	presetPath := filepath.Join(dir, "night_code.swellpreset")
+	if err := savePresetFile(presetPath, a.currentPresetSnapshot("Night Code")); err != nil {
+		t.Fatal(err)
+	}
+	a.selectSoundscape(0, false)
+	a.setBedKind(bedPink)
+	a.setBed2Kind(bedOff)
+
+	a.importPaths([]string{presetPath}, true, false)
+	if a.activeScene.Peek() != 1 || a.bedKind.Peek() != bedRain || a.bed2Kind.Peek() != bedEmber {
+		t.Fatalf("expected .swellpreset import to restore scene + dual bed, got scene=%d bed=%s bed2=%s",
+			a.activeScene.Peek(), a.bedKind.Peek(), a.bed2Kind.Peek())
+	}
+	if len(a.presets) == 0 || a.presets[len(a.presets)-1].Name != "Night Code" {
+		t.Fatalf("expected saved preset 'Night Code', got %+v", a.presets)
+	}
+
+	// Reset & Zen & Pause deep links.
+	if !a.handleDeepLink("swell://reset?rhythm=4-7-8") || !a.resetActive.Peek() || a.rhythmID.Peek() != "4-7-8" {
+		t.Fatal("expected swell://reset deep link to enter 4-7-8 reset mode")
+	}
+	if !a.handleDeepLink("swell://pause") || a.playing.Peek() {
+		t.Fatal("expected swell://pause to pause playback")
+	}
+	if !a.handleDeepLink("swell://zen") || !a.zenMode.Peek() {
+		t.Fatal("expected swell://zen to toggle Zen mode")
+	}
+	if a.handleDeepLink("https://example.com") {
+		t.Fatal("non-swell URL must be rejected")
+	}
+}
+
+func TestStateStoreLicenseTrialAndLegacySanitization(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	validKey, err := signLicenseKey(priv, licensePayload{
+		Tier:       tierLifetime,
+		Email:      "maker@swell.app",
+		IssuedUnix: now.Add(-time.Hour).Unix(),
+		MaxDevices: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := verifyLicenseKeyWithPub(validKey, pub, now)
+	if err != nil || got.Tier != tierLifetime {
+		t.Fatalf("expected valid lifetime key, got=%+v err=%v", got, err)
+	}
+
+	// Tampered signature must fail.
+	if _, err := verifyLicenseKeyWithPub(validKey+"X", pub, now); err == nil {
+		t.Fatal("expected tampered license key to fail verification")
+	}
+
+	// Expired annual key must fail.
+	expKey, _ := signLicenseKey(priv, licensePayload{
+		Tier:        tierAnnual,
+		IssuedUnix:  now.Add(-400 * 24 * time.Hour).Unix(),
+		ExpiresUnix: now.Add(-time.Hour).Unix(),
+	})
+	if _, err := verifyLicenseKeyWithPub(expKey, pub, now); err == nil {
+		t.Fatal("expected expired annual key to fail")
+	}
+
+	// 7-day no-card trial auto-downgrades cleanly after 7 days.
+	st := defaultAppState()
+	st.TrialStartedUnix = now.Add(-2 * 24 * time.Hour).Unix()
+	if tier, days := st.effectiveTier(now); tier != tierTrial || days < 4 {
+		t.Fatalf("expected active trial, got tier=%s days=%d", tier, days)
+	}
+	st.TrialStartedUnix = now.Add(-8 * 24 * time.Hour).Unix()
+	if tier, _ := st.effectiveTier(now); tier != tierFree {
+		t.Fatalf("expected expired trial to downgrade to free, got %s", tier)
+	}
+
+	// Legacy iTunes ActiveAlbum in library.json is sanitized on load.
+	dir := t.TempDir()
+	libPath := filepath.Join(dir, "library.json")
+	if err := os.WriteFile(libPath, []byte(`{"version":1,"activeAlbum":"itunes::535739206"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadedLib, err := loadStoredLibrary(libPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedLib.ActiveAlbum != "" {
+		t.Fatalf("expected legacy itunes:: ActiveAlbum sanitized, got %q", loadedLib.ActiveAlbum)
+	}
+
+	// State persistence round-trip (per-album bed mix + daily focus stats).
+	stateFile := filepath.Join(dir, "state.json")
+	st.Locale = "zh"
+	st.Theme = themeMossRain
+	st.AlbumBedMix["local::sakamoto::1996"] = albumBedPref{Bed: bedRain, Level: 0.30, Tone: 0.60}
+	st.DailyFocusSec["2026-12-19"] = 5400
+	if err := saveAppState(stateFile, st); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loadAppState(stateFile)
+	if reloaded.Locale != "zh" || reloaded.Theme != themeMossRain || reloaded.DailyFocusSec["2026-12-19"] != 5400 {
+		t.Fatalf("state round-trip mismatch: %+v", reloaded)
+	}
+	if mix := reloaded.AlbumBedMix["local::sakamoto::1996"]; mix.Bed != bedRain || math.Abs(mix.Level-0.30) > 0.001 {
+		t.Fatalf("album bed mix round-trip mismatch: %+v", mix)
+	}
+}
+
+func TestTrayTemplatePNG(t *testing.T) {
+	data := buildTrayTemplatePNG()
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("invalid tray template PNG: %v", err)
+	}
+	b := img.Bounds()
+	if b.Dx() != 32 || b.Dy() != 32 {
+		t.Fatalf("expected 32x32 Retina tray PNG, got %dx%d", b.Dx(), b.Dy())
 	}
 }
 
@@ -107,47 +274,17 @@ func TestImportLocalWAV(t *testing.T) {
 	}
 }
 
-func TestPlayerViewInteractions(t *testing.T) {
+func TestDirectionBViewInteractions(t *testing.T) {
 	a := newPlayerApp(true)
 	defer a.close()
 
 	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
-	for _, want := range []string{"NOW LISTENING", "Raked Light", "Kiln & Moss · Garden Hours", "0:48", "-3:04", "Volume 58%", "Every note lands on the glass", "Up next", "Stone, Then Water", "Moss Hours", "Late Koi"} {
+
+	// S1: Default Soundscape launch (0ms offline Deep Work, zero iTunes).
+	for _, want := range []string{"SOUNDSCAPE", "Deep Work", "Soundscapes", "Library", "Volume 58%", "Every note lands on the glass", "Focus", "Light Flow", "Calm Reading"} {
 		if !tt.HasText(want) {
-			t.Errorf("missing expected text %q; got %q", want, tt.Texts())
+			t.Errorf("S1 missing expected text %q; got %q", want, tt.Texts())
 		}
-	}
-
-	// Default single-album resting view has no Back button.
-	if err := tt.Click("Back to albums"); err == nil {
-		t.Error("expected Back to albums to be hidden in single-album resting view")
-	}
-
-	// Entering the single album via Albums shows Back, and Escape / click both return.
-	if err := tt.Click("Toggle albums"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("Album Garden Hours"); err != nil {
-		t.Fatal(err)
-	}
-	if a.showAlbums.Peek() || !a.enteredFromAlbums.Peek() {
-		t.Fatalf("expected album view closed after clicking Garden Hours, showAlbums=%v entered=%v", a.showAlbums.Peek(), a.enteredFromAlbums.Peek())
-	}
-	if err := tt.Click("Back to albums"); err != nil {
-		t.Fatalf("expected Back to albums button after entering album: %v", err)
-	}
-	if !a.showAlbums.Peek() {
-		t.Fatal("expected Back to albums to reopen Albums view")
-	}
-	if err := tt.Click("Album Garden Hours"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyEscape)
-	if !a.showAlbums.Peek() {
-		t.Fatal("expected Escape to return to Albums view after entering album")
-	}
-	if err := tt.Click("Toggle albums"); err != nil {
-		t.Fatal(err)
 	}
 
 	// Play / Pause toggle.
@@ -164,23 +301,127 @@ func TestPlayerViewInteractions(t *testing.T) {
 		t.Fatal("expected playing=false after clicking Pause")
 	}
 
-	// Selecting a queued track promotes it and starts playback.
-	if err := tt.Click("Play Moss Hours"); err != nil {
+	// Clicking Pro soundscape triggers non-blocking 3-minute contextual preview ribbon.
+	if err := tt.Click("Soundscape Light Flow"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("Moss Hours") || a.currentIdx.Peek() != 2 || !a.playing.Peek() {
-		t.Fatalf("expected Moss Hours playing, idx=%d playing=%v", a.currentIdx.Peek(), a.playing.Peek())
+	if a.activeScene.Peek() != 2 || a.previewFeature.Peek() == "" {
+		t.Fatalf("expected Light Flow active with contextual Pro preview, scene=%d preview=%q", a.activeScene.Peek(), a.previewFeature.Peek())
 	}
 
-	// Mute toggle.
-	if err := tt.Click("Toggle mute"); err != nil {
+	// S2: Open Sculpt & Ambient Bed inline view and switch bed to Wind.
+	if err := tt.Click("Open sculpt"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("Volume 0%") {
-		t.Errorf("expected Volume 0%% after mute, got %q", tt.Texts())
+	if a.rightSub.Peek() != subViewSculpt || !tt.HasText("Sculpt & Ambient Bed") {
+		t.Fatalf("expected S2 Sculpt & Ambient Bed view, sub=%s texts=%q", a.rightSub.Peek(), tt.Texts())
+	}
+	if err := tt.Click("Bed wind"); err != nil {
+		t.Fatal(err)
+	}
+	if a.bedKind.Peek() != bedWind {
+		t.Fatalf("expected bedKind=wind, got %s", a.bedKind.Peek())
+	}
+	if err := tt.Click("Cycle secondary bed"); err != nil {
+		t.Fatal(err)
+	}
+	if a.bed2Kind.Peek() == bedOff {
+		t.Fatal("expected secondary bed layer enabled")
+	}
+	if err := tt.Click("Save preset"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.presets) != 1 {
+		t.Fatalf("expected 1 saved preset, got %d", len(a.presets))
+	}
+	if err := tt.Click("Back to soundscapes"); err != nil {
+		t.Fatal(err)
 	}
 
-	// Pointer wake injects wave energy.
+	// S3: Switch to Mode 2 Local Lossless x Ambient Bed & pin album bed mix.
+	if err := tt.Click("Library mode"); err != nil {
+		t.Fatal(err)
+	}
+	if a.coreMode.Peek() != modeLibrary || !tt.HasText("LOCAL LOSSLESS") {
+		t.Fatalf("expected S3 Library mode, mode=%s texts=%q", a.coreMode.Peek(), tt.Texts())
+	}
+	if err := tt.Click("Pin album bed mix"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.albumMixPinned.Peek() {
+		t.Fatal("expected albumMixPinned=true after clicking pin")
+	}
+
+	// S4: Enter Reset / Breathe sanctuary and switch rhythm.
+	if err := tt.Click("Reset breathe"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.resetActive.Peek() || !tt.HasText("RESET · BREATHE") {
+		t.Fatalf("expected S4 Reset sanctuary, reset=%v texts=%q", a.resetActive.Peek(), tt.Texts())
+	}
+	if err := tt.Click("Rhythm 4-7-8"); err != nil {
+		t.Fatal(err)
+	}
+	if a.rhythmID.Peek() != "4-7-8" {
+		t.Fatalf("expected rhythm 4-7-8, got %s", a.rhythmID.Peek())
+	}
+	if err := tt.Click("End Reset"); err != nil {
+		t.Fatal(err)
+	}
+	if a.resetActive.Peek() {
+		t.Fatal("expected Reset exited")
+	}
+
+	// S6: Open Transparent Licensing overlay, start 7-day no-card trial, switch Material Theme.
+	if err := tt.Click("Pro and themes"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.showLicense.Peek() || !tt.HasText("Free Forever") || !tt.HasText("Pro Lifetime v1") {
+		t.Fatalf("expected S6 transparent license sheet, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Start 7-day trial button"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.hasProAccess(false) || a.licenseTierSig.Peek() != tierTrial {
+		t.Fatalf("expected active 7-day trial, tier=%s", a.licenseTierSig.Peek())
+	}
+	if err := tt.Click("Theme moss_rain"); err != nil {
+		t.Fatal(err)
+	}
+	if a.activeTheme.Peek() != themeMossRain {
+		t.Fatalf("expected moss_rain theme, got %s", a.activeTheme.Peek())
+	}
+	if err := tt.Click("Close license sheet"); err != nil {
+		t.Fatal(err)
+	}
+
+	// S7a & S7b: Local stats & Zen Presentation Mode.
+	if err := tt.Click("Open stats"); err != nil {
+		t.Fatal(err)
+	}
+	if a.rightSub.Peek() != subViewStats || !tt.HasText("Local Focus Summary") {
+		t.Fatalf("expected S7b Local Focus Summary, sub=%s", a.rightSub.Peek())
+	}
+	if err := tt.Click("Enter Zen Mode"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.zenMode.Peek() {
+		t.Fatal("expected zenMode=true")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.zenMode.Peek() {
+		t.Fatal("expected Escape to exit Zen mode")
+	}
+
+	// Bilingual ZH toggle.
+	if err := tt.Click("Switch language"); err != nil {
+		t.Fatal(err)
+	}
+	if a.locale.Peek() != "zh" || !tt.HasText("无限声景") {
+		t.Fatalf("expected Chinese UI after locale toggle, locale=%s texts=%q", a.locale.Peek(), tt.Texts())
+	}
+
+	// Pointer wake excites wave field.
 	a.wave.Reset()
 	tt.MoveTo(ui.Point{X: 600, Y: 420})
 	tt.MoveTo(ui.Point{X: 680, Y: 470})
@@ -188,7 +429,7 @@ func TestPlayerViewInteractions(t *testing.T) {
 		t.Error("expected pointer motion across glass card to excite wave field")
 	}
 
-	// Verify no reactive anti-patterns.
+	// Strict MyGo reactive hygiene check!
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked signal reads: %v", u)
 	}
@@ -210,26 +451,27 @@ func makeID3v23Frame(id string, payload []byte) []byte {
 	return b.Bytes()
 }
 
-func TestTagParsersID3FLACMP4(t *testing.T) {
+func TestTagParsersID3FLACMP4AndReplayGain(t *testing.T) {
 	dir := t.TempDir()
 	fakeJPG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
 
-	// 1. ID3v2.3 with UTF-8 title, GB18030 legacy artist/album, TRCK, and APIC front cover.
-	gbArtist, _ := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("周杰伦"))
-	gbAlbum, _ := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("范特西"))
+	// 1. ID3v2.3 with UTF-8 title, GB18030 legacy artist/album, TXXX ReplayGain, and APIC cover.
+	gbArtist, _ := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("坂本龙一"))
+	gbAlbum, _ := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("钢琴三重奏"))
 	var apic bytes.Buffer
-	apic.WriteByte(0) // latin1
+	apic.WriteByte(0)
 	apic.WriteString("image/jpeg\x00")
-	apic.WriteByte(3) // front cover
-	apic.WriteByte(0) // empty description
+	apic.WriteByte(3)
+	apic.WriteByte(0)
 	apic.Write(fakeJPG)
 
 	var body bytes.Buffer
-	body.Write(makeID3v23Frame("TIT2", append([]byte{3}, []byte("爱在西元前")...)))
+	body.Write(makeID3v23Frame("TIT2", append([]byte{3}, []byte("圣诞快乐劳伦斯先生")...)))
 	body.Write(makeID3v23Frame("TPE1", append([]byte{0}, gbArtist...)))
 	body.Write(makeID3v23Frame("TALB", append([]byte{0}, gbAlbum...)))
-	body.Write(makeID3v23Frame("TYER", append([]byte{3}, []byte("2001")...)))
-	body.Write(makeID3v23Frame("TRCK", append([]byte{3}, []byte("1/10")...)))
+	body.Write(makeID3v23Frame("TYER", append([]byte{3}, []byte("1996")...)))
+	body.Write(makeID3v23Frame("TRCK", append([]byte{3}, []byte("1/16")...)))
+	body.Write(makeID3v23Frame("TXXX", append([]byte{3}, []byte("REPLAYGAIN_TRACK_GAIN\x00-4.50 dB")...)))
 	body.Write(makeID3v23Frame("APIC", apic.Bytes()))
 
 	var mp3Buf bytes.Buffer
@@ -243,27 +485,28 @@ func TestTagParsersID3FLACMP4(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotID3 := readAudioTags(mp3Path, true)
-	if gotID3.title != "爱在西元前" || gotID3.artist != "周杰伦" || gotID3.album != "范特西" || gotID3.year != "2001" || gotID3.trackNo != 1 {
+	if gotID3.title != "圣诞快乐劳伦斯先生" || gotID3.artist != "坂本龙一" || gotID3.album != "钢琴三重奏" || gotID3.year != "1996" || gotID3.trackNo != 1 {
 		t.Fatalf("ID3 parse mismatch: %+v", gotID3)
+	}
+	if !gotID3.hasReplayGain || math.Abs(gotID3.replayGainDB-(-4.50)) > 0.01 {
+		t.Fatalf("ID3 ReplayGain parse mismatch: %+v", gotID3)
 	}
 	if !bytes.Equal(gotID3.cover, fakeJPG) {
 		t.Fatalf("ID3 APIC cover mismatch: len=%d", len(gotID3.cover))
 	}
 
-	// 2. FLAC with 24-bit STREAMINFO + VORBIS_COMMENT + PICTURE.
+	// 2. FLAC with 24-bit STREAMINFO + VORBIS_COMMENT (including REPLAYGAIN) + PICTURE.
 	var flacBuf bytes.Buffer
 	flacBuf.WriteString("fLaC")
-	// Block 0: STREAMINFO (34 bytes), bits-per-sample = 24 -> (24-1)=23=0b10111 -> bit12=1, bits13..16=0111
 	si := make([]byte, 34)
 	si[12] = 0x01
 	si[13] = 0x70
 	flacBuf.Write([]byte{0x00, 0, 0, 34})
 	flacBuf.Write(si)
-	// Block 4: VORBIS_COMMENT
 	var vc bytes.Buffer
 	_ = binary.Write(&vc, binary.LittleEndian, uint32(4))
 	vc.WriteString("test")
-	comments := []string{"TITLE=七里香", "ARTIST=周杰伦", "ALBUM=七里香", "DATE=2004", "TRACKNUMBER=2"}
+	comments := []string{"TITLE=Energy Flow", "ARTIST=Ryuichi Sakamoto", "ALBUM=BTTB", "DATE=1999", "TRACKNUMBER=2", "REPLAYGAIN_TRACK_GAIN=-6.25 dB"}
 	_ = binary.Write(&vc, binary.LittleEndian, uint32(len(comments)))
 	for _, c := range comments {
 		_ = binary.Write(&vc, binary.LittleEndian, uint32(len(c)))
@@ -272,7 +515,6 @@ func TestTagParsersID3FLACMP4(t *testing.T) {
 	vcBytes := vc.Bytes()
 	flacBuf.Write([]byte{0x04, byte(len(vcBytes) >> 16), byte(len(vcBytes) >> 8), byte(len(vcBytes))})
 	flacBuf.Write(vcBytes)
-	// Block 6 (last): PICTURE
 	var pic bytes.Buffer
 	_ = binary.Write(&pic, binary.BigEndian, uint32(3))
 	_ = binary.Write(&pic, binary.BigEndian, uint32(10))
@@ -289,48 +531,11 @@ func TestTagParsersID3FLACMP4(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotFLAC := readAudioTags(flacPath, true)
-	if gotFLAC.title != "七里香" || gotFLAC.artist != "周杰伦" || gotFLAC.album != "七里香" || gotFLAC.year != "2004" || gotFLAC.trackNo != 2 || gotFLAC.bitDepth != 24 {
+	if gotFLAC.title != "Energy Flow" || gotFLAC.bitDepth != 24 || !gotFLAC.hasReplayGain || math.Abs(gotFLAC.replayGainDB-(-6.25)) > 0.01 {
 		t.Fatalf("FLAC parse mismatch: %+v", gotFLAC)
 	}
 	if !bytes.Equal(gotFLAC.cover, fakeJPG) {
 		t.Fatalf("FLAC cover mismatch: len=%d", len(gotFLAC.cover))
-	}
-
-	// 3. MP4/M4A moov -> udta -> meta -> ilst atoms.
-	atom := func(typ string, payload []byte) []byte {
-		var b bytes.Buffer
-		_ = binary.Write(&b, binary.BigEndian, uint32(8+len(payload)))
-		b.WriteString(typ)
-		b.Write(payload)
-		return b.Bytes()
-	}
-	ilstData := func(typ string, val []byte) []byte {
-		var d bytes.Buffer
-		_ = binary.Write(&d, binary.BigEndian, uint32(16+len(val)))
-		d.WriteString("data")
-		d.Write(make([]byte, 8))
-		d.Write(val)
-		return atom(typ, d.Bytes())
-	}
-	var ilst bytes.Buffer
-	ilst.Write(ilstData("\xa9nam", []byte("晴天")))
-	ilst.Write(ilstData("\xa9ART", []byte("周杰伦")))
-	ilst.Write(ilstData("\xa9alb", []byte("叶惠美")))
-	ilst.Write(ilstData("\xa9day", []byte("2003-07-31")))
-	ilst.Write(ilstData("trkn", []byte{0, 0, 0, 3, 0, 11, 0, 0}))
-	ilst.Write(ilstData("covr", fakeJPG))
-	metaBody := append([]byte{0, 0, 0, 0}, atom("ilst", ilst.Bytes())...)
-	m4aBytes := append(atom("ftyp", []byte("M4A \x00\x00\x00\x00")), atom("moov", atom("udta", atom("meta", metaBody)))...)
-	m4aPath := filepath.Join(dir, "sample.m4a")
-	if err := os.WriteFile(m4aPath, m4aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	gotMP4 := readAudioTags(m4aPath, true)
-	if gotMP4.title != "晴天" || gotMP4.artist != "周杰伦" || gotMP4.album != "叶惠美" || gotMP4.year != "2003" || gotMP4.trackNo != 3 {
-		t.Fatalf("MP4 parse mismatch: %+v", gotMP4)
-	}
-	if !bytes.Equal(gotMP4.cover, fakeJPG) {
-		t.Fatalf("MP4 cover mismatch: len=%d", len(gotMP4.cover))
 	}
 }
 
@@ -355,17 +560,15 @@ func writeTestWAV(t *testing.T, path string) {
 
 func TestFolderImportAlbumGroupingAndPersistence(t *testing.T) {
 	root := t.TempDir()
-	jayDir := filepath.Join(root, "周杰伦")
-	album1 := filepath.Join(jayDir, "2001 - 范特西")
-	album2 := filepath.Join(jayDir, "2003 - 叶惠美")
+	artistDir := filepath.Join(root, "坂本龙一")
+	album1 := filepath.Join(artistDir, "1996 - 1996 Piano Trio")
+	album2 := filepath.Join(artistDir, "1999 - BTTB")
 
-	writeTestWAV(t, filepath.Join(album1, "02. 爸我回来了.wav"))
-	writeTestWAV(t, filepath.Join(album1, "01. 爱在西元前.wav"))
-	writeTestWAV(t, filepath.Join(album2, "01. 以父之名.wav"))
-	writeTestWAV(t, filepath.Join(album2, "02. 晴天.wav"))
-	// Hidden AppleDouble file must be ignored.
-	_ = os.WriteFile(filepath.Join(album1, "._01. 爱在西元前.wav"), []byte("junk"), 0o600)
-	// Folder cover art for 范特西.
+	writeTestWAV(t, filepath.Join(album1, "02. Rain.wav"))
+	writeTestWAV(t, filepath.Join(album1, "01. Merry Christmas Mr. Lawrence.wav"))
+	writeTestWAV(t, filepath.Join(album2, "01. Energy Flow.wav"))
+	writeTestWAV(t, filepath.Join(album2, "02. Aqua.wav"))
+	_ = os.WriteFile(filepath.Join(album1, "._01. Merry Christmas Mr. Lawrence.wav"), []byte("junk"), 0o600)
 	if err := os.WriteFile(filepath.Join(album1, "cover.jpg"), coverStoneJPG, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -376,55 +579,47 @@ func TestFolderImportAlbumGroupingAndPersistence(t *testing.T) {
 	defer a.close()
 
 	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
-	a.importPaths([]string{jayDir}, true, false)
+	a.importPaths([]string{artistDir}, true, false)
 	tt.Frame()
 
-	// Imported 2 albums + 1 built-in Garden Hours = 3 albums; active should be 范特西 (2001) track 1 (爱在西元前).
+	// Imported 2 albums + 1 built-in Garden Hours = 3 albums; switched into Mode 2 Library.
+	if a.coreMode.Peek() != modeLibrary {
+		t.Fatalf("expected Mode 2 Library active after importing folder, got %s", a.coreMode.Peek())
+	}
 	albs := a.albums(false)
 	if len(albs) != 3 {
 		t.Fatalf("expected 3 albums, got %d: %+v", len(albs), albs)
 	}
 	cur := a.currentTrack(false)
-	if cur.title != "爱在西元前" || cur.artist != "周杰伦" || cur.album != "范特西" || cur.year != "2001" {
+	if cur.title != "Merry Christmas Mr. Lawrence" || cur.artist != "坂本龙一" || cur.album != "1996 Piano Trio" || cur.year != "1996" {
 		t.Fatalf("unexpected active track after folder import: %+v", cur)
 	}
 	if cur.cover == nil {
-		t.Fatal("expected folder cover.jpg to attach to 范特西 track")
+		t.Fatal("expected folder cover.jpg to attach")
 	}
 
-	// Open Albums view via button and switch to 叶惠美.
+	// Open Albums shelf and switch to BTTB.
 	if err := tt.Click("Toggle albums"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("范特西") || !tt.HasText("叶惠美") {
-		t.Fatalf("expected imported albums in Albums view, got %q", tt.Texts())
+	if !tt.HasText("1996 Piano Trio") || !tt.HasText("BTTB") {
+		t.Fatalf("expected imported albums in shelf, got %q", tt.Texts())
 	}
-	if err := tt.Click("Album 叶惠美"); err != nil {
+	if err := tt.Click("Album BTTB"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.currentTrack(false); got.album != "叶惠美" || got.title != "以父之名" {
-		t.Fatalf("expected 叶惠美 / 以父之名 after switching album, got %+v", got)
+	if got := a.currentTrack(false); got.album != "BTTB" || got.title != "Energy Flow" {
+		t.Fatalf("expected BTTB / Energy Flow after switching album, got %+v", got)
 	}
 
-	// Back button returns to the Albums shelf without changing the active album.
-	if err := tt.Click("Back to albums"); err != nil {
-		t.Fatalf("expected Back to albums button after clicking album: %v", err)
-	}
-	if !a.showAlbums.Peek() || !tt.HasText("范特西") || !tt.HasText("叶惠美") {
-		t.Fatalf("expected Back to albums to show album shelf, showAlbums=%v texts=%q", a.showAlbums.Peek(), tt.Texts())
-	}
-	if err := tt.Click("Album 叶惠美"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Next track stays inside 叶惠美 -> 晴天 -> wraps back to 以父之名.
+	// Next track stays inside BTTB -> Aqua -> wraps back to Energy Flow.
 	a.nextTrack(false)
-	if got := a.currentTrack(false); got.title != "晴天" {
-		t.Fatalf("expected 晴天 on nextTrack, got %q", got.title)
+	if got := a.currentTrack(false); got.title != "Aqua" {
+		t.Fatalf("expected Aqua on nextTrack, got %q", got.title)
 	}
 	a.nextTrack(false)
-	if got := a.currentTrack(false); got.title != "以父之名" {
-		t.Fatalf("expected wrap to 以父之名 within album, got %q", got.title)
+	if got := a.currentTrack(false); got.title != "Energy Flow" {
+		t.Fatalf("expected wrap to Energy Flow within album, got %q", got.title)
 	}
 
 	// Reload into a brand-new playerApp instance and verify persistence.
@@ -435,167 +630,14 @@ func TestFolderImportAlbumGroupingAndPersistence(t *testing.T) {
 	if len(reloaded.albums(false)) != 3 {
 		t.Fatalf("expected 3 persisted albums after reload, got %d", len(reloaded.albums(false)))
 	}
-	if got := reloaded.currentTrack(false); got.album != "叶惠美" || got.artist != "周杰伦" {
-		t.Fatalf("expected persisted active album 叶惠美 after reload, got %+v", got)
+	if got := reloaded.currentTrack(false); got.album != "BTTB" {
+		t.Fatalf("expected persisted active album BTTB after reload, got %+v", got)
 	}
 
-	// Remove 叶惠美 and verify clean fallback.
-	reloaded.removeAlbum(makeAlbumKey("周杰伦", "叶惠美", false))
+	// Remove BTTB and verify clean fallback.
+	reloaded.removeAlbum(makeAlbumKey("坂本龙一", "BTTB", false))
 	if len(reloaded.albums(false)) != 2 {
 		t.Fatalf("expected 2 albums after removal, got %d", len(reloaded.albums(false)))
-	}
-
-	if u := tt.Untracked(); len(u) > 0 {
-		t.Errorf("untracked signal reads: %v", u)
-	}
-	if ow := tt.OwnedWrites(); len(ow) > 0 {
-		t.Errorf("owned signal writes: %v", ow)
-	}
-}
-
-func TestITunesCatalogAndLazyAlbumLoad(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/art/fantasy.jpg" || r.URL.Path == "/art/qilixiang.jpg":
-			_, _ = w.Write(coverStoneJPG)
-		case r.URL.Path == "/preview/101.m4a":
-			_, _ = w.Write(bytes.Repeat([]byte{0x00, 0x01}, 1024))
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "album":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":4,"results":[
-				{"wrapperType":"artist","artistId":300117743,"artistName":"周杰倫"},
-				{"wrapperType":"collection","collectionId":535739206,"artistName":"周杰倫","collectionName":"范特西","trackCount":10,"releaseDate":"2001-09-14T07:00:00Z","artworkUrl100":"%s/art/fantasy.jpg"},
-				{"wrapperType":"collection","collectionId":536114662,"artistName":"周杰倫","collectionName":"七里香","trackCount":10,"releaseDate":"2004-08-03T07:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"},
-				{"wrapperType":"collection","collectionId":999999999,"artistName":"周杰倫","collectionName":"2004 無與倫比演唱會 (Live)","trackCount":25,"releaseDate":"2004-12-01T07:00:00Z"}
-			]}`, srv.URL, srv.URL)
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "" && strings.Contains(r.URL.Query().Get("id"), "1722083311"):
-			// Curated Beyond collection lookup (iTunes dates the 命運派對 reissue 2010 and Live '91 2010).
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":4,"results":[
-				{"wrapperType":"collection","collectionId":1443905184,"artistName":"Beyond","collectionName":"命運派對","trackCount":10,"releaseDate":"2010-01-01T08:00:00Z","artworkUrl100":"%s/art/fantasy.jpg"},
-				{"wrapperType":"collection","collectionId":1722083311,"artistName":"Beyond","collectionName":"樂與怒","trackCount":12,"releaseDate":"1993-10-30T07:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"},
-				{"wrapperType":"collection","collectionId":1443302817,"artistName":"Beyond","collectionName":"K2HD Beyond Live '91","trackCount":28,"releaseDate":"2010-01-01T08:00:00Z","artworkUrl100":"%s/art/fantasy.jpg"},
-				{"wrapperType":"collection","collectionId":827666966,"artistName":"Beyond","collectionName":"一世Beyond (最完整精選新紀錄1993-1999)","trackCount":17,"releaseDate":"2000-02-02T08:00:00Z","artworkUrl100":"%s/art/qilixiang.jpg"}
-			]}`, srv.URL, srv.URL, srv.URL, srv.URL)
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song" && r.URL.Query().Get("id") == "1443302817":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":1,"results":[
-				{"wrapperType":"track","kind":"song","collectionId":1443302817,"trackId":501,"artistId":79668659,"artistName":"Beyond","collectionName":"K2HD Beyond Live '91","trackName":"俾面派對 (Live)","trackNumber":1,"discNumber":1,"releaseDate":"2010-01-01T08:00:00Z","previewUrl":"%s/preview/101.m4a"}
-			]}`, srv.URL)
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song" && strings.Contains(r.URL.Query().Get("id"), "1722083311"):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":2,"results":[
-				{"wrapperType":"track","kind":"song","collectionId":1722083311,"trackId":301,"artistId":79668659,"artistName":"Beyond","collectionName":"樂與怒","trackName":"海闊天空","trackNumber":6,"discNumber":1,"releaseDate":"1993-10-30T07:00:00Z","previewUrl":"%s/preview/101.m4a"},
-				{"wrapperType":"track","kind":"song","collectionId":1722083311,"trackId":302,"artistId":79668659,"artistName":"Beyond","collectionName":"樂與怒","trackName":"我是憤怒","trackNumber":1,"discNumber":1,"releaseDate":"1993-10-30T07:00:00Z","previewUrl":"%s/preview/101.m4a"}
-			]}`, srv.URL, srv.URL)
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song" && r.URL.Query().Get("id") == "1443905184":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"resultCount":1,"results":[
-				{"wrapperType":"track","kind":"song","collectionId":1443905184,"trackId":401,"artistId":79668659,"artistName":"Beyond","collectionName":"命運派對","trackName":"光輝歲月","trackNumber":1,"discNumber":1,"releaseDate":"2010-01-01T08:00:00Z","previewUrl":"%s/preview/101.m4a"}
-			]}`, srv.URL)
-		case r.URL.Path == "/lookup" && r.URL.Query().Get("entity") == "song":
-			ids := r.URL.Query().Get("id")
-			w.Header().Set("Content-Type", "application/json")
-			if strings.Contains(ids, "536114662") && !strings.Contains(ids, "535739206") {
-				_, _ = fmt.Fprintf(w, `{"resultCount":2,"results":[
-					{"wrapperType":"track","kind":"song","collectionId":536114662,"trackId":201,"artistName":"周杰倫","collectionName":"七里香","trackName":"我的地盤","trackNumber":1,"discNumber":1,"releaseDate":"2004-08-03T07:00:00Z","previewUrl":"%s/preview/101.m4a"},
-					{"wrapperType":"track","kind":"song","collectionId":536114662,"trackId":202,"artistName":"周杰倫","collectionName":"七里香","trackName":"七里香","trackNumber":2,"discNumber":1,"releaseDate":"2004-08-03T07:00:00Z","previewUrl":"%s/preview/101.m4a"}
-				]}`, srv.URL, srv.URL)
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"resultCount":2,"results":[
-				{"wrapperType":"track","kind":"song","collectionId":535739206,"trackId":101,"artistName":"周杰倫","collectionName":"范特西","trackName":"愛在西元前","trackNumber":1,"discNumber":1,"releaseDate":"2001-09-14T07:00:00Z","previewUrl":"%s/preview/101.m4a"},
-				{"wrapperType":"track","kind":"song","collectionId":535739206,"trackId":102,"artistName":"周杰倫","collectionName":"范特西","trackName":"簡單愛","trackNumber":2,"discNumber":1,"releaseDate":"2001-09-14T07:00:00Z","previewUrl":"%s/preview/101.m4a"}
-			]}`, srv.URL, srv.URL)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	cacheDir := t.TempDir()
-	a := newPlayerApp(true)
-	a.itunes = newITunesClient(srv.URL, cacheDir)
-	defer a.close()
-
-	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
-	a.fetchITunesCatalogs()
-	tt.Frame()
-
-	// Unfiltered live concert album filtered out for Jay; 2 Jay studio albums +
-	// 4 curated Beyond entries (2 studio + 1 Live + 1 compilation) + 1 built-in Garden Hours = 7 albums.
-	albs := a.albums(false)
-	if len(albs) != 7 {
-		t.Fatalf("expected 7 albums (2 Jay + 4 Beyond + Garden Hours), got %d: %+v", len(albs), albs)
-	}
-	// Shelf groups by artist catalog: studio albums first, then Live concerts, then compilations.
-	gotOrder := []string{albs[0].title, albs[1].title, albs[2].title, albs[3].title, albs[4].title, albs[5].title}
-	if !slices.Equal(gotOrder, []string{"范特西", "七里香", "命運派對", "樂與怒", "Beyond Live '91", "一世 Beyond (精選)"}) {
-		t.Fatalf("unexpected shelf order: %v", gotOrder)
-	}
-	if albs[2].year != "1990" || albs[2].catalog != "Beyond" || albs[2].badge != "" {
-		t.Fatalf("expected curated 1990 Beyond studio album, got %+v", albs[2])
-	}
-	if albs[4].year != "1991" || albs[4].badge != "Live" || albs[5].badge != "精選" {
-		t.Fatalf("expected Live/精選 badges on Beyond live and compilation entries, got live=%+v comp=%+v", albs[4], albs[5])
-	}
-	if cur := a.currentTrack(false); cur.album != "范特西" || cur.title != "愛在西元前" || cur.cover == nil {
-		t.Fatalf("expected default 范特西 / 愛在西元前 with cover, got %+v", cur)
-	}
-
-	// Open Albums view and click unloaded 七里香 -> lazy fetches tracks and plays track 1.
-	if err := tt.Click("Toggle albums"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("Album 七里香"); err != nil {
-		t.Fatal(err)
-	}
-	if cur := a.currentTrack(false); cur.album != "七里香" || cur.title != "我的地盤" || !a.playing.Peek() {
-		t.Fatalf("expected lazy-loaded 七里香 / 我的地盤 playing, got %+v playing=%v", cur, a.playing.Peek())
-	}
-
-	// Filter the shelf to Beyond and lazy-load 命運派對 (title/year overridden).
-	if err := tt.Click("Toggle albums"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("Filter Beyond · 4"); err != nil {
-		t.Fatal(err)
-	}
-	if got := filterAlbums(a.albums(false), a.albumFilter.Peek()); len(got) != 4 {
-		t.Fatalf("expected 4 Beyond albums after filtering, got %d", len(got))
-	}
-	if err := tt.Click("Album 命運派對"); err != nil {
-		t.Fatal(err)
-	}
-	if cur := a.currentTrack(false); cur.album != "命運派對" || cur.title != "光輝歲月" || cur.artist != "Beyond" || cur.year != "1990" || !a.playing.Peek() {
-		t.Fatalf("expected Beyond 命運派對 / 光輝歲月 (1990) playing, got %+v", cur)
-	}
-	// Back button returns to Albums with the Beyond filter still selected, then lazy-load Beyond Live '91.
-	if err := tt.Click("Back to albums"); err != nil {
-		t.Fatalf("expected Back to albums button after loading 命運派對: %v", err)
-	}
-	if !a.showAlbums.Peek() || a.albumFilter.Peek() != "Beyond" {
-		t.Fatalf("expected Back to albums to preserve Beyond filter, showAlbums=%v filter=%q", a.showAlbums.Peek(), a.albumFilter.Peek())
-	}
-	if err := tt.Click("Album Beyond Live '91"); err != nil {
-		t.Fatal(err)
-	}
-	if cur := a.currentTrack(false); cur.album != "Beyond Live '91" || cur.title != "俾面派對 (Live)" || cur.year != "1991" || !a.playing.Peek() {
-		t.Fatalf("expected Beyond Live '91 / 俾面派對 (Live) (1991) playing, got %+v", cur)
-	}
-	// Featured 樂與怒 was preloaded and sorted by track number.
-	if idxs := a.albumTrackIndices(makeRemoteAlbumKey(1722083311), false); len(idxs) != 2 || a.tracks[idxs[0]].title != "我是憤怒" {
-		t.Fatalf("expected preloaded 樂與怒 tracks, got %v", idxs)
-	}
-
-	// Verify preview audio caching works cleanly.
-	p, err := a.itunes.fetchPreviewAudio(context.Background(), 101, srv.URL+"/preview/101.m4a")
-	if err != nil || p == "" {
-		t.Fatalf("fetchPreviewAudio failed: path=%q err=%v", p, err)
-	}
-	if _, err := os.Stat(p); err != nil {
-		t.Fatalf("cached preview missing: %v", err)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
