@@ -2081,3 +2081,87 @@ func TestRound7AsyncWAVThenPresetFileFIFOOrder(t *testing.T) {
 			a2.coreMode.Peek(), a2.playing.Peek(), a2.currentTrack(false).path)
 	}
 }
+
+func TestRound8MixedThreeFileDropAndImportOrder(t *testing.T) {
+	dir := t.TempDir()
+	wavA := filepath.Join(dir, "ArtistA", "AlbumA", "01. First.wav")
+	wavB := filepath.Join(dir, "ArtistB", "AlbumB", "01. Second.wav")
+	for _, p := range []string{wavA, wavB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestWAV(t, p)
+	}
+	presetPath := filepath.Join(dir, "mid.swellpreset")
+	if err := savePresetFile(presetPath, soundscapePreset{
+		Version:  1,
+		Name:     "Mid Deep",
+		SceneID:  "deep_work",
+		Density:  0.38,
+		Warmth:   0.72,
+		Pulse:    0.45,
+		BedKind:  bedRain,
+		BedLevel: 0.22,
+		BedTone:  0.65,
+		Bed2Kind: bedOff,
+		Bed2Lvl:  0,
+		Theme:    themeKaresansui,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Multi-file drag-and-drop path (enqueueOpenFiles): A.wav -> preset -> B.wav must end in Library playing B.wav!
+	aDrop := newPlayerApp(true)
+	aDrop.asyncImportInTests = true
+	defer aDrop.close()
+	ttDrop := ui.NewTester(aDrop.view, defaultWinW, defaultWinH)
+	aDrop.enqueueOpenFiles([]string{wavA, presetPath, wavB})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ttDrop.Frame()
+		aDrop.pendingMu.Lock()
+		busy := aDrop.drainingLaunches || len(aDrop.pendingLaunches) > 0
+		aDrop.pendingMu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if aDrop.coreMode.Peek() != modeLibrary || !aDrop.playing.Peek() || aDrop.currentTrack(false).path != wavB {
+		t.Fatalf("expected drop [A, preset, B] to finish in Library playing B, got mode=%s playing=%v path=%q",
+			aDrop.coreMode.Peek(), aDrop.playing.Peek(), aDrop.currentTrack(false).path)
+	}
+	if len(aDrop.presets) == 0 {
+		t.Fatal("expected middle preset to have been imported and saved")
+	}
+
+	// 2. Direct segmented importPathsWithDone async call: A.wav -> preset -> B.wav also ends in Library playing B.wav!
+	aDirect := newPlayerApp(true)
+	aDirect.asyncImportInTests = true
+	defer aDirect.close()
+	ttDirect := ui.NewTester(aDirect.view, defaultWinW, defaultWinH)
+	doneCh := make(chan struct{}, 1)
+	if !aDirect.importPathsWithDone([]string{wavA, presetPath, wavB}, true, false, func() {
+		doneCh <- struct{}{}
+	}) {
+		t.Fatal("expected async segmented import to start")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	done := false
+	for !done && time.Now().Before(deadline) {
+		ttDirect.Frame()
+		select {
+		case <-doneCh:
+			done = true
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !done {
+		t.Fatal("timed out waiting for segmented importPathsWithDone completion")
+	}
+	if aDirect.coreMode.Peek() != modeLibrary || !aDirect.playing.Peek() || aDirect.currentTrack(false).path != wavB {
+		t.Fatalf("expected direct importPathsWithDone [A, preset, B] to finish in Library playing B, got mode=%s playing=%v path=%q",
+			aDirect.coreMode.Peek(), aDirect.playing.Peek(), aDirect.currentTrack(false).path)
+	}
+}

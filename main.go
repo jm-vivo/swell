@@ -2162,6 +2162,29 @@ func (a *playerApp) enqueueOpenFile(path string) {
 	a.enqueueLaunchEvent(pendingLaunchEvent{kind: launchEventFile, value: path})
 }
 
+func (a *playerApp) enqueueOpenFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	a.pendingMu.Lock()
+	added := false
+	for _, p := range paths {
+		if strings.TrimSpace(p) != "" {
+			a.pendingLaunches = append(a.pendingLaunches, pendingLaunchEvent{kind: launchEventFile, value: p})
+			added = true
+		}
+	}
+	c := a.c
+	startDrain := added && c != nil && !a.drainingLaunches
+	if startDrain {
+		a.drainingLaunches = true
+	}
+	a.pendingMu.Unlock()
+	if startDrain {
+		c.Post(a.drainNextLaunch)
+	}
+}
+
 func (a *playerApp) syncTray() {
 	a.traySyncCount++
 	a.lastSyncedTrayTitle = a.trayTitleForState()
@@ -2601,30 +2624,44 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 	_ = a.importPathsWithDone(paths, playFirst, silent, nil)
 }
 
-// importPathsWithDone imports presets and audio paths, returning true if an
-// asynchronous scan goroutine was started (in which case onDone is called on
-// the UI thread after apply completes).
+// importPathsWithDone executes an arbitrary ordered slice of audio paths and
+// .swellpreset files strictly in arrival order, coalescing only contiguous
+// audio paths and waiting for async scans before continuing to subsequent segments.
 func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent bool, onDone func()) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	var audioPaths []string
-	var postPresets []string
-	for _, p := range paths {
-		if isPresetFilePath(p) {
-			if len(audioPaths) == 0 {
-				a.importPresetFile(p)
-			} else {
-				postPresets = append(postPresets, p)
-			}
+	for i := 0; i < len(paths); {
+		if isPresetFilePath(paths[i]) {
+			a.importPresetFile(paths[i])
+			i++
 			continue
 		}
-		audioPaths = append(audioPaths, p)
+		start := i
+		for i < len(paths) && !isPresetFilePath(paths[i]) {
+			i++
+		}
+		batch := append([]string(nil), paths[start:i]...)
+		rest := append([]string(nil), paths[i:]...)
+		next := onDone
+		if len(rest) > 0 {
+			next = func() {
+				if !a.importPathsWithDone(rest, playFirst, silent, onDone) && onDone != nil {
+					onDone()
+				}
+			}
+		}
+		if a.importAudioBatch(batch, playFirst, silent, next) {
+			return true
+		}
 	}
-	if len(audioPaths) == 0 {
+	return false
+}
+
+func (a *playerApp) importAudioBatch(paths []string, playFirst bool, silent bool, onDone func()) bool {
+	if len(paths) == 0 {
 		return false
 	}
-	paths = audioPaths
 	existingByPath := make(map[string]track, len(a.tracks))
 	for _, tr := range a.tracks {
 		if tr.path != "" {
@@ -2759,9 +2796,6 @@ func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent b
 	if (a.headless && !a.asyncImportInTests) || a.c == nil {
 		added, dirs, existing := scan()
 		apply(added, dirs, existing)
-		for _, p := range postPresets {
-			a.importPresetFile(p)
-		}
 		return false
 	}
 
@@ -2771,9 +2805,6 @@ func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent b
 		added, dirs, existing := scan()
 		c.Post(func() {
 			apply(added, dirs, existing)
-			for _, p := range postPresets {
-				a.importPresetFile(p)
-			}
 			if onDone != nil {
 				onDone()
 			}

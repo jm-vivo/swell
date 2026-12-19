@@ -563,7 +563,7 @@ func (a *playerApp) view() {
 		OnFileDragOver(func(over bool) { a.dropHover.Set(over) }).
 		OnFileDrop(func(files []string) {
 			a.dropHover.Set(false)
-			a.importPaths(files, true, false)
+			a.enqueueOpenFiles(files)
 		}).
 		Children(func() {
 			// Invisible top title-bar drag strip above the floating card.
