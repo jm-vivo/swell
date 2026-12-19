@@ -60,4 +60,7 @@ var (
 
 	iconRefresh = parseSVG("0 0 16 16",
 		`<path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="M13 8a5 5 0 1 1-1.3-3.35M13 3.2v2.4h-2.4"/>`)
+
+	iconBack = parseSVG("0 0 16 16",
+		`<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M9.8 3.2L5 8l4.8 4.8"/>`)
 )

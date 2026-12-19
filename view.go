@@ -231,6 +231,12 @@ var (
 		s.Background(rgba(12, 13, 15, 0.42)),
 	)
 
+	stBackBtn = s.Of(
+		stAlbumToggleVisible,
+		s.Padding(3, 8, 3, 6),
+		s.Gap(3),
+	)
+
 	stQueueRow = s.Of(
 		s.Height(46),
 		s.Padding(0, 6),
@@ -354,7 +360,12 @@ func (a *playerApp) view() {
 	ui.Shortcut(0, ui.KeySpace, a.togglePlay)
 	ui.Shortcut(ui.Cmd, ui.KeyO, a.openFilesDialog)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, a.openFolderDialog)
-	ui.Shortcut(ui.Cmd, ui.KeyL, func() { a.showAlbums.Set(!a.showAlbums.Peek()) })
+	ui.Shortcut(ui.Cmd, ui.KeyL, a.toggleAlbums)
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if !a.showAlbums.Peek() && a.enteredFromAlbums.Peek() {
+			a.backToAlbums()
+		}
+	})
 	ui.Shortcut(0, ui.KeyM, a.toggleMute)
 	ui.Shortcut(0, ui.KeyLeft, func() { a.seekTo(a.position.Peek() - 10*time.Second) })
 	ui.Shortcut(0, ui.KeyRight, func() { a.seekTo(a.position.Peek() + 10*time.Second) })
@@ -550,7 +561,7 @@ func (a *playerApp) buildRightColumn() {
 					}
 					return stHoverPill
 				})).
-				OnClick(func() { a.showAlbums.Set(!a.showAlbums.Peek()) }).
+				OnClick(a.toggleAlbums).
 				Children(func() {
 					ui.Icon(iconAlbums).Style(s.Width(10.5), s.Height(10.5))
 					ui.Text(func() string {
@@ -601,6 +612,18 @@ func (a *playerApp) buildRightColumn() {
 func (a *playerApp) buildQueueSection() {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Margin(24, 0, 8, 0), s.Gap(6)).Children(func() {
+			ui.Show(func() bool { return a.canGoBackToAlbums(true) }, func() {
+				ui.Box().
+					Role(ui.RoleButton).
+					Label("Back to albums").
+					Focusable().
+					Style(stBackBtn).
+					OnClick(a.backToAlbums).
+					Children(func() {
+						ui.Icon(iconBack).Style(s.Width(11), s.Height(11))
+						ui.Text("Back").Style(s.FontSize(10.5), s.FontWeight(s.Medium))
+					})
+			})
 			ui.Text("Up next").Style(stQueueHeading)
 			ui.Show(func() bool { return a.loadingMsg.Get() != "" }, func() {
 				ui.Text(a.loadingMsg).Style(s.FontSize(10.5), s.TextColor(colAmber), glassTextShadow)

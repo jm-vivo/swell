@@ -118,6 +118,38 @@ func TestPlayerViewInteractions(t *testing.T) {
 		}
 	}
 
+	// Default single-album resting view has no Back button.
+	if err := tt.Click("Back to albums"); err == nil {
+		t.Error("expected Back to albums to be hidden in single-album resting view")
+	}
+
+	// Entering the single album via Albums shows Back, and Escape / click both return.
+	if err := tt.Click("Toggle albums"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Album Garden Hours"); err != nil {
+		t.Fatal(err)
+	}
+	if a.showAlbums.Peek() || !a.enteredFromAlbums.Peek() {
+		t.Fatalf("expected album view closed after clicking Garden Hours, showAlbums=%v entered=%v", a.showAlbums.Peek(), a.enteredFromAlbums.Peek())
+	}
+	if err := tt.Click("Back to albums"); err != nil {
+		t.Fatalf("expected Back to albums button after entering album: %v", err)
+	}
+	if !a.showAlbums.Peek() {
+		t.Fatal("expected Back to albums to reopen Albums view")
+	}
+	if err := tt.Click("Album Garden Hours"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !a.showAlbums.Peek() {
+		t.Fatal("expected Escape to return to Albums view after entering album")
+	}
+	if err := tt.Click("Toggle albums"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Play / Pause toggle.
 	if err := tt.Click("Play"); err != nil {
 		t.Fatal(err)
@@ -374,6 +406,17 @@ func TestFolderImportAlbumGroupingAndPersistence(t *testing.T) {
 		t.Fatalf("expected 叶惠美 / 以父之名 after switching album, got %+v", got)
 	}
 
+	// Back button returns to the Albums shelf without changing the active album.
+	if err := tt.Click("Back to albums"); err != nil {
+		t.Fatalf("expected Back to albums button after clicking album: %v", err)
+	}
+	if !a.showAlbums.Peek() || !tt.HasText("范特西") || !tt.HasText("叶惠美") {
+		t.Fatalf("expected Back to albums to show album shelf, showAlbums=%v texts=%q", a.showAlbums.Peek(), tt.Texts())
+	}
+	if err := tt.Click("Album 叶惠美"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Next track stays inside 叶惠美 -> 晴天 -> wraps back to 以父之名.
 	a.nextTrack(false)
 	if got := a.currentTrack(false); got.title != "晴天" {
@@ -528,9 +571,12 @@ func TestITunesCatalogAndLazyAlbumLoad(t *testing.T) {
 	if cur := a.currentTrack(false); cur.album != "命運派對" || cur.title != "光輝歲月" || cur.artist != "Beyond" || cur.year != "1990" || !a.playing.Peek() {
 		t.Fatalf("expected Beyond 命運派對 / 光輝歲月 (1990) playing, got %+v", cur)
 	}
-	// Lazy-load Beyond Live '91 and confirm cleaned title + original 1991 year.
-	if err := tt.Click("Toggle albums"); err != nil {
-		t.Fatal(err)
+	// Back button returns to Albums with the Beyond filter still selected, then lazy-load Beyond Live '91.
+	if err := tt.Click("Back to albums"); err != nil {
+		t.Fatalf("expected Back to albums button after loading 命運派對: %v", err)
+	}
+	if !a.showAlbums.Peek() || a.albumFilter.Peek() != "Beyond" {
+		t.Fatalf("expected Back to albums to preserve Beyond filter, showAlbums=%v filter=%q", a.showAlbums.Peek(), a.albumFilter.Peek())
 	}
 	if err := tt.Click("Album Beyond Live '91"); err != nil {
 		t.Fatal(err)

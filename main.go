@@ -100,8 +100,9 @@ type playerApp struct {
 	tracksRev      *ui.Signal[int]
 	activeAlbum    *ui.Signal[string]
 	savedAlbumKey  string
-	showAlbums     *ui.Signal[bool]
-	albumFilter    *ui.Signal[string] // "" = all albums, else an iTunes catalog name
+	showAlbums        *ui.Signal[bool]
+	enteredFromAlbums *ui.Signal[bool]
+	albumFilter       *ui.Signal[string] // "" = all albums, else an iTunes catalog name
 	loadingMsg     *ui.Signal[string]
 	currentIdx     *ui.Signal[int]
 	playing        *ui.Signal[bool]
@@ -237,9 +238,10 @@ func newPlayerApp(headless bool) *playerApp {
 		rng:           rand.New(rand.NewPCG(0x57e11, 0x2026)),
 		tracks:        initialTracks,
 		tracksRev:     ui.NewSignal(0),
-		activeAlbum:   ui.NewSignal(builtinAlbumKey),
-		showAlbums:    ui.NewSignal(false),
-		albumFilter:   ui.NewSignal(""),
+		activeAlbum:       ui.NewSignal(builtinAlbumKey),
+		showAlbums:        ui.NewSignal(false),
+		enteredFromAlbums: ui.NewSignal(false),
+		albumFilter:       ui.NewSignal(""),
 		loadingMsg:    ui.NewSignal(""),
 		currentIdx:    ui.NewSignal(0),
 		playing:       ui.NewSignal(false),
@@ -967,6 +969,32 @@ func (a *playerApp) selectTrack(idx int, autoplay bool) {
 	}
 }
 
+func (a *playerApp) toggleAlbums() {
+	if a.showAlbums.Peek() {
+		a.showAlbums.Set(false)
+		return
+	}
+	a.backToAlbums()
+}
+
+func (a *playerApp) backToAlbums() {
+	a.showAlbums.Set(true)
+	a.enteredFromAlbums.Set(false)
+}
+
+func (a *playerApp) canGoBackToAlbums(tracked bool) bool {
+	if tracked {
+		if a.enteredFromAlbums.Get() {
+			return true
+		}
+		return len(a.albums(true)) > 1
+	}
+	if a.enteredFromAlbums.Peek() {
+		return true
+	}
+	return len(a.albums(false)) > 1
+}
+
 func (a *playerApp) selectAlbum(key string) {
 	indices := a.albumTrackIndices(key, false)
 	if len(indices) == 0 {
@@ -981,6 +1009,7 @@ func (a *playerApp) selectAlbum(key string) {
 	}
 	a.activeAlbum.Set(key)
 	a.showAlbums.Set(false)
+	a.enteredFromAlbums.Set(true)
 	a.saveLibrary()
 
 	cur := a.currentTrack(false)
@@ -1052,6 +1081,7 @@ func (a *playerApp) loadRemoteAlbumAndPlay(collectionID int64) {
 		if idxs := a.albumTrackIndices(key, false); len(idxs) > 0 {
 			a.activeAlbum.Set(key)
 			a.showAlbums.Set(false)
+			a.enteredFromAlbums.Set(true)
 			a.saveLibrary()
 			a.selectTrack(idxs[0], true)
 		}
