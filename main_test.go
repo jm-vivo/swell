@@ -2013,3 +2013,71 @@ func TestRound6AsyncColdLaunchWAVThenURLPreservesFIFOAndBed2Tone(t *testing.T) {
 			a2.bedKind.Peek(), a2.bed2Kind.Peek(), a2.bedTone.Peek())
 	}
 }
+
+func TestRound7AsyncWAVThenPresetFileFIFOOrder(t *testing.T) {
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "MixArtist", "MixAlbum", "01. Track.wav")
+	if err := os.MkdirAll(filepath.Dir(wavPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestWAV(t, wavPath)
+
+	presetPath := filepath.Join(dir, "deep.swellpreset")
+	if err := savePresetFile(presetPath, soundscapePreset{
+		Version:  1,
+		Name:     "Deep Mix",
+		SceneID:  "deep_work",
+		Density:  0.38,
+		Warmth:   0.72,
+		Pulse:    0.45,
+		BedKind:  bedRain,
+		BedLevel: 0.22,
+		BedTone:  0.65,
+		Bed2Kind: bedOff,
+		Bed2Lvl:  0,
+		Theme:    themeKaresansui,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	drainAll := func(a *playerApp, tt *ui.Tester) {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			a.pendingMu.Lock()
+			busy := a.drainingLaunches || len(a.pendingLaunches) > 0
+			a.pendingMu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for async launch queue to drain")
+	}
+
+	// Order 1: WAV first, then .swellpreset -> WAV imports, THEN preset switches final mode to Soundscape (Deep Work).
+	a1 := newPlayerApp(true)
+	a1.asyncImportInTests = true
+	defer a1.close()
+	a1.enqueueOpenFile(wavPath)
+	a1.enqueueOpenFile(presetPath)
+	tt1 := ui.NewTester(a1.view, defaultWinW, defaultWinH)
+	drainAll(a1, tt1)
+	if a1.coreMode.Peek() != modeSoundscape || a1.activeScene.Peek() != 1 {
+		t.Fatalf("expected WAV -> .swellpreset to finish in Soundscape Deep Work, got mode=%s scene=%d",
+			a1.coreMode.Peek(), a1.activeScene.Peek())
+	}
+
+	// Order 2: .swellpreset first, then WAV -> preset runs first, THEN WAV imports & switches final mode to Library.
+	a2 := newPlayerApp(true)
+	a2.asyncImportInTests = true
+	defer a2.close()
+	a2.enqueueOpenFile(presetPath)
+	a2.enqueueOpenFile(wavPath)
+	tt2 := ui.NewTester(a2.view, defaultWinW, defaultWinH)
+	drainAll(a2, tt2)
+	if a2.coreMode.Peek() != modeLibrary || !a2.playing.Peek() || a2.currentTrack(false).path != wavPath {
+		t.Fatalf("expected .swellpreset -> WAV to finish in Library playing Track, got mode=%s playing=%v path=%q",
+			a2.coreMode.Peek(), a2.playing.Peek(), a2.currentTrack(false).path)
+	}
+}

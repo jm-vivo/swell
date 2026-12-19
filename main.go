@@ -2105,6 +2105,10 @@ func (a *playerApp) enqueueLaunchEvent(ev pendingLaunchEvent) {
 	}
 }
 
+func isPresetFilePath(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".swellpreset")
+}
+
 func (a *playerApp) drainNextLaunch() {
 	for {
 		a.pendingMu.Lock()
@@ -2120,9 +2124,18 @@ func (a *playerApp) drainNextLaunch() {
 			a.handleDeepLink(ev.value)
 			continue
 		}
-		// Pop adjacent file events into a single batch while preserving strict FIFO order vs URLs.
+		if isPresetFilePath(ev.value) {
+			a.pendingLaunches = a.pendingLaunches[1:]
+			a.pendingMu.Unlock()
+			a.importPresetFile(ev.value)
+			continue
+		}
+		// Coalesce ONLY contiguous non-preset audio file/folder events so presets
+		// and URLs always run strictly in arrival order relative to async audio scans.
 		var batch []string
-		for len(a.pendingLaunches) > 0 && a.pendingLaunches[0].kind == launchEventFile {
+		for len(a.pendingLaunches) > 0 &&
+			a.pendingLaunches[0].kind == launchEventFile &&
+			!isPresetFilePath(a.pendingLaunches[0].value) {
 			batch = append(batch, a.pendingLaunches[0].value)
 			a.pendingLaunches = a.pendingLaunches[1:]
 		}
@@ -2596,8 +2609,14 @@ func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent b
 		return false
 	}
 	var audioPaths []string
+	var postPresets []string
 	for _, p := range paths {
-		if a.importPresetFile(p) {
+		if isPresetFilePath(p) {
+			if len(audioPaths) == 0 {
+				a.importPresetFile(p)
+			} else {
+				postPresets = append(postPresets, p)
+			}
 			continue
 		}
 		audioPaths = append(audioPaths, p)
@@ -2740,6 +2759,9 @@ func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent b
 	if (a.headless && !a.asyncImportInTests) || a.c == nil {
 		added, dirs, existing := scan()
 		apply(added, dirs, existing)
+		for _, p := range postPresets {
+			a.importPresetFile(p)
+		}
 		return false
 	}
 
@@ -2749,6 +2771,9 @@ func (a *playerApp) importPathsWithDone(paths []string, playFirst bool, silent b
 		added, dirs, existing := scan()
 		c.Post(func() {
 			apply(added, dirs, existing)
+			for _, p := range postPresets {
+				a.importPresetFile(p)
+			}
 			if onDone != nil {
 				onDone()
 			}
