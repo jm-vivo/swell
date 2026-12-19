@@ -2164,4 +2164,76 @@ func TestRound8MixedThreeFileDropAndImportOrder(t *testing.T) {
 		t.Fatalf("expected direct importPathsWithDone [A, preset, B] to finish in Library playing B, got mode=%s playing=%v path=%q",
 			aDirect.coreMode.Peek(), aDirect.playing.Peek(), aDirect.currentTrack(false).path)
 	}
+
+	// 3. Same-album mixed import: 01. First.wav -> mid.swellpreset -> 02. Second.wav in ONE shared album
+	// must play 02. Second.wav (not 01. First.wav) across sync import, async drag-drop FIFO, and async direct import!
+	sameAlbumDir := filepath.Join(t.TempDir(), "SharedArtist", "SharedAlbum")
+	if err := os.MkdirAll(sameAlbumDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sameA := filepath.Join(sameAlbumDir, "01. First.wav")
+	sameB := filepath.Join(sameAlbumDir, "02. Second.wav")
+	writeTestWAV(t, sameA)
+	writeTestWAV(t, sameB)
+
+	// 3a. Sync import
+	aSync := newPlayerApp(true)
+	defer aSync.close()
+	aSync.importPaths([]string{sameA, presetPath, sameB}, true, false)
+	if aSync.coreMode.Peek() != modeLibrary || !aSync.playing.Peek() || aSync.currentTrack(false).path != sameB {
+		t.Fatalf("same-album sync import expected B, got mode=%s playing=%v path=%q",
+			aSync.coreMode.Peek(), aSync.playing.Peek(), aSync.currentTrack(false).path)
+	}
+
+	// 3b. Async drag-drop FIFO
+	aSameDrop := newPlayerApp(true)
+	aSameDrop.asyncImportInTests = true
+	defer aSameDrop.close()
+	ttSameDrop := ui.NewTester(aSameDrop.view, defaultWinW, defaultWinH)
+	aSameDrop.enqueueOpenFiles([]string{sameA, presetPath, sameB})
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ttSameDrop.Frame()
+		aSameDrop.pendingMu.Lock()
+		busy := aSameDrop.drainingLaunches || len(aSameDrop.pendingLaunches) > 0
+		aSameDrop.pendingMu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if aSameDrop.coreMode.Peek() != modeLibrary || !aSameDrop.playing.Peek() || aSameDrop.currentTrack(false).path != sameB {
+		t.Fatalf("same-album async drop expected B, got mode=%s playing=%v path=%q",
+			aSameDrop.coreMode.Peek(), aSameDrop.playing.Peek(), aSameDrop.currentTrack(false).path)
+	}
+
+	// 3c. Async direct importPathsWithDone
+	aSameDirect := newPlayerApp(true)
+	aSameDirect.asyncImportInTests = true
+	defer aSameDirect.close()
+	ttSameDirect := ui.NewTester(aSameDirect.view, defaultWinW, defaultWinH)
+	doneSame := make(chan struct{}, 1)
+	if !aSameDirect.importPathsWithDone([]string{sameA, presetPath, sameB}, true, false, func() {
+		doneSame <- struct{}{}
+	}) {
+		t.Fatal("expected async same-album segmented import to start")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	done = false
+	for !done && time.Now().Before(deadline) {
+		ttSameDirect.Frame()
+		select {
+		case <-doneSame:
+			done = true
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !done {
+		t.Fatal("timed out waiting for same-album direct segmented import")
+	}
+	if aSameDirect.coreMode.Peek() != modeLibrary || !aSameDirect.playing.Peek() || aSameDirect.currentTrack(false).path != sameB {
+		t.Fatalf("same-album async direct import expected B, got mode=%s playing=%v path=%q",
+			aSameDirect.coreMode.Peek(), aSameDirect.playing.Peek(), aSameDirect.currentTrack(false).path)
+	}
 }

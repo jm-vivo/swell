@@ -2758,9 +2758,16 @@ func (a *playerApp) importAudioBatch(paths []string, playFirst bool, silent bool
 			}
 		}
 
+		addedPaths := make(map[string]bool, len(added))
+		for _, tr := range added {
+			if tr.path != "" {
+				addedPaths[tr.path] = true
+			}
+		}
+
 		firstNewIdx := -1
 		for i, tr := range a.tracks {
-			if albumSet[tr.albumKey] {
+			if tr.path != "" && addedPaths[tr.path] {
 				firstNewIdx = i
 				break
 			}
