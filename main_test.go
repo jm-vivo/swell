@@ -1700,3 +1700,137 @@ func TestRound3TrayTodayStatsRefreshInFlowAndLibraryModes(t *testing.T) {
 		t.Fatal("expected syncTray() to refresh Today's Focus on 60s rollover in Local Library mode")
 	}
 }
+
+// ---------- Round 4 Re-Review Targeted Regression Tests (1 P1 + 2 P2) ----------
+
+func TestRound4ColdLaunchURLAndFileBeforeViewMount(t *testing.T) {
+	// P1: Cold-launch swell:// URL arriving before view() mounts must be queued and
+	// applied cleanly once attachUIContext runs, without breaking reactive hygiene.
+	a := newPlayerApp(true)
+	defer a.close()
+	a.enqueueOpenURL("swell://scene/focus?timer=60&bed=rain&level=28&play=1")
+	if a.playing.Peek() || a.timerMin.Peek() == 60 {
+		t.Fatal("expected cold-launch URL to stay queued until UI context mounts")
+	}
+
+	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
+	tt.Frame()
+	if a.activeScene.Peek() != 0 || a.timerMin.Peek() != 60 || !a.playing.Peek() {
+		t.Fatalf("cold-launch swell:// URL not applied after view mount: scene=%d timer=%d playing=%v",
+			a.activeScene.Peek(), a.timerMin.Peek(), a.playing.Peek())
+	}
+	// Warm URL arriving after mount must also execute cleanly.
+	a.enqueueOpenURL("swell://pause")
+	tt.Frame()
+	if a.playing.Peek() {
+		t.Fatal("warm swell://pause URL did not pause playback")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+
+	// Cold-launch file open arriving before view() mounts must import & play cleanly.
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "ColdArtist", "ColdAlbum", "01. Dawn.wav")
+	if err := os.MkdirAll(filepath.Dir(wavPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestWAV(t, wavPath)
+
+	aFile := newPlayerApp(true)
+	defer aFile.close()
+	aFile.enqueueOpenFile(wavPath)
+	tt2 := ui.NewTester(aFile.view, defaultWinW, defaultWinH)
+	tt2.Frame()
+	if aFile.coreMode.Peek() != modeLibrary || !aFile.playing.Peek() || aFile.currentTrack(false).title != "Dawn" {
+		t.Fatalf("cold-launch file open failed after view mount: mode=%s playing=%v track=%q",
+			aFile.coreMode.Peek(), aFile.playing.Peek(), aFile.currentTrack(false).title)
+	}
+}
+
+func TestRound4SimultaneousStatsAndCountdownTraySync(t *testing.T) {
+	// P2-1: When dailyFocusSec (59s->60s) and Focus countdown (44m01s->44m00s, i.e. 45m->44m)
+	// both cross minute boundaries in the same tick, Menu Bar MUST receive the updated "44m" title.
+	baseNow := time.Date(2026, 12, 19, 18, 0, 0, 0, time.UTC)
+	a := newPlayerApp(true)
+	a.nowFn = func() time.Time { return baseNow }
+	defer a.close()
+
+	today := baseNow.Format("2006-01-02")
+	a.dailyFocusSec[today] = 59
+	a.setFocusTimer(45)
+	a.play()
+	a.timerRemExact = 44*time.Minute + 1*time.Second
+	a.timerRemaining.Set(a.timerRemExact)
+	a.syncTray()
+	if a.lastSyncedTrayTitle != "45m" {
+		t.Fatalf("expected initial tray title 45m at 44m01s, got %q", a.lastSyncedTrayTitle)
+	}
+
+	beforeSyncs := a.traySyncCount
+	a.advanceActiveClocks(time.Second, baseNow.Add(time.Second))
+	if a.dailyFocusSec[today] != 60 {
+		t.Fatalf("expected dailyFocusSec=60, got %d", a.dailyFocusSec[today])
+	}
+	if a.traySyncCount != beforeSyncs+1 {
+		t.Fatalf("expected exactly 1 unified post-update syncTray call, got delta=%d", a.traySyncCount-beforeSyncs)
+	}
+	if a.lastSyncedTrayTitle != "44m" {
+		t.Fatalf("expected synced Menu Bar title to be 44m (not stale 45m), got %q", a.lastSyncedTrayTitle)
+	}
+}
+
+func TestRound4ImportAudioWhileInResetExitsReset(t *testing.T) {
+	// P2-2: Importing a new audio file during Reset must cleanly exit Reset mode so
+	// UI, playback mode, and focus clock stay 100% consistent.
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "ResetArtist", "ResetAlbum", "01. Return.wav")
+	if err := os.MkdirAll(filepath.Dir(wavPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestWAV(t, wavPath)
+
+	baseNow := time.Date(2026, 12, 19, 18, 10, 0, 0, time.UTC)
+	a := newPlayerApp(true)
+	a.nowFn = func() time.Time { return baseNow }
+	defer a.close()
+
+	tt := ui.NewTester(a.view, defaultWinW, defaultWinH)
+	a.enterResetMode()
+	tt.Frame()
+	if !a.resetActive.Peek() || !tt.HasText("RESET · BREATHE") {
+		t.Fatalf("expected Reset active before import, reset=%v texts=%q", a.resetActive.Peek(), tt.Texts())
+	}
+
+	a.importPaths([]string{wavPath}, true, false)
+	tt.Frame()
+	if a.resetActive.Peek() {
+		t.Fatal("expected importing new audio file during Reset to exit Reset mode")
+	}
+	if a.coreMode.Peek() != modeLibrary || !a.playing.Peek() || a.currentTrack(false).title != "Return" {
+		t.Fatalf("expected Library playing imported track, mode=%s playing=%v track=%q",
+			a.coreMode.Peek(), a.playing.Peek(), a.currentTrack(false).title)
+	}
+	if tt.HasText("RESET · BREATHE") || !tt.HasText("LOCAL LOSSLESS") {
+		t.Fatalf("UI stayed stuck in Reset view after audio import: %q", tt.Texts())
+	}
+
+	// Advancing clocks now must credit dailyFocusSec rather than draining Reset countdown.
+	resetBefore := a.resetRemExact
+	a.advanceActiveClocks(5*time.Second, baseNow.Add(5*time.Second))
+	if a.resetRemExact != resetBefore {
+		t.Fatalf("Reset countdown still ticked after exiting into imported track: before=%v after=%v", resetBefore, a.resetRemExact)
+	}
+	if a.dailyFocusSec[baseNow.Format("2006-01-02")] != 5 {
+		t.Fatalf("expected 5s focus stats credited in Library mode, got %d", a.dailyFocusSec[baseNow.Format("2006-01-02")])
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+}

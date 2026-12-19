@@ -501,7 +501,7 @@ var scrollFadeMask = ui.LinearGradient{
 }
 
 func (a *playerApp) view() {
-	a.c = ui.Current()
+	a.attachUIContext(ui.Current())
 	a.startLicenseWatchdog()
 	a.hydrateStartupLibrary()
 

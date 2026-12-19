@@ -159,11 +159,17 @@ type playerApp struct {
 	dailyFocusSec    map[string]int
 	sceneFocusSec    map[string]int
 	sceneFocusAccum  map[string]float64
-	totalSessions    int
-	statsRev         *ui.Signal[int]
-	focusAccumSec    float64
-	focusSaveAccum   float64
-	traySyncCount    int
+	totalSessions       int
+	statsRev            *ui.Signal[int]
+	focusAccumSec       float64
+	focusSaveAccum      float64
+	traySyncCount       int
+	lastSyncedTrayTitle string
+
+	// Cold-launch URL / file events arriving before UI context mounts.
+	pendingMu    sync.Mutex
+	pendingURLs  []string
+	pendingFiles []string
 
 	// Transparent licensing & 3-min non-blocking Pro contextual preview.
 	licenseTierSig    *ui.Signal[licenseTier]
@@ -2046,8 +2052,60 @@ func (a *playerApp) trayTitleForState() string {
 	return ""
 }
 
+func (a *playerApp) attachUIContext(c *ui.Context) {
+	a.pendingMu.Lock()
+	a.c = c
+	urls := a.pendingURLs
+	a.pendingURLs = nil
+	files := a.pendingFiles
+	a.pendingFiles = nil
+	a.pendingMu.Unlock()
+
+	if c != nil && (len(urls) > 0 || len(files) > 0) {
+		c.Post(func() {
+			for _, raw := range urls {
+				a.handleDeepLink(raw)
+			}
+			if len(files) > 0 {
+				a.importPaths(files, true, false)
+			}
+		})
+	}
+}
+
+func (a *playerApp) enqueueOpenURL(raw string) {
+	if strings.TrimSpace(raw) == "" {
+		return
+	}
+	a.pendingMu.Lock()
+	c := a.c
+	if c == nil {
+		a.pendingURLs = append(a.pendingURLs, raw)
+		a.pendingMu.Unlock()
+		return
+	}
+	a.pendingMu.Unlock()
+	c.Post(func() { a.handleDeepLink(raw) })
+}
+
+func (a *playerApp) enqueueOpenFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	a.pendingMu.Lock()
+	c := a.c
+	if c == nil {
+		a.pendingFiles = append(a.pendingFiles, path)
+		a.pendingMu.Unlock()
+		return
+	}
+	a.pendingMu.Unlock()
+	c.Post(func() { a.importPaths([]string{path}, true, false) })
+}
+
 func (a *playerApp) syncTray() {
 	a.traySyncCount++
+	a.lastSyncedTrayTitle = a.trayTitleForState()
 	if a.tray != nil {
 		a.tray.sync()
 	}
@@ -2181,6 +2239,10 @@ func (a *playerApp) selectAlbum(key string) {
 	if len(indices) == 0 {
 		return
 	}
+	if a.resetActive.Peek() {
+		a.exitResetMode(false)
+	}
+	a.timerPickerOpen.Set(false)
 	a.coreMode.Set(modeLibrary)
 	a.mixerBus.SetMode(modeLibrary)
 	a.activeAlbum.Set(key)
@@ -2595,6 +2657,10 @@ func (a *playerApp) importPaths(paths []string, playFirst bool, silent bool) {
 			}
 		}
 		if playFirst && firstNewIdx >= 0 {
+			if a.resetActive.Peek() {
+				a.exitResetMode(false)
+			}
+			a.timerPickerOpen.Set(false)
 			a.coreMode.Set(modeLibrary)
 			a.mixerBus.SetMode(modeLibrary)
 			a.activeAlbum.Set(a.tracks[firstNewIdx].albumKey)
@@ -2784,7 +2850,7 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 	}
 
 	wallDt := frameDelta.Seconds()
-	syncedTray := false
+	needTraySync := false
 
 	// Accumulate pure-local daily focus time and independent per-soundscape listening time.
 	a.focusAccumSec += wallDt
@@ -2796,8 +2862,7 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 		a.dailyFocusSec[today] += add
 		if a.dailyFocusSec[today]%60 < add {
 			a.statsRev.Update(func(n int) int { return n + 1 })
-			a.syncTray()
-			syncedTray = true
+			needTraySync = true
 		}
 	}
 	if a.coreMode.Peek() == modeSoundscape {
@@ -2833,16 +2898,14 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 				a.statsRev.Update(func(n int) int { return n + 1 })
 				a.timerRemaining.Set(a.timerRemExact)
 				a.persistState()
-				if !syncedTray {
-					a.syncTray()
-				}
+				needTraySync = true
 				if a.progEl.Valid() {
 					a.progEl.Repaint()
 				}
 			} else if int64(a.timerRemExact/time.Second) != prevSec {
 				a.timerRemaining.Set(a.timerRemExact)
-				if !syncedTray && trayCountdownMinutes(a.timerRemExact) != prevTrayMin {
-					a.syncTray()
+				if trayCountdownMinutes(a.timerRemExact) != prevTrayMin {
+					needTraySync = true
 				}
 				if a.progEl.Valid() {
 					a.progEl.Repaint()
@@ -2881,6 +2944,11 @@ func (a *playerApp) advanceActiveClocks(frameDelta time.Duration, now time.Time)
 
 	// Contextual 3-min non-blocking Pro preview countdown.
 	a.advancePreviewClock(frameDelta)
+
+	// Sync Menu Bar ONCE after all timer, stat, and entitlement updates have settled.
+	if needTraySync {
+		a.syncTray()
+	}
 }
 
 func (a *playerApp) tick(f ui.Frame) bool {
@@ -3128,12 +3196,10 @@ func main() {
 		app.c.Post(func() { app.handleMediaCommand(cmd, pos) })
 	})
 
-	mygo.App.OnOpenFile(func(path string) {
-		if app.c == nil {
-			return
-		}
-		app.c.Post(func() { app.importPaths([]string{path}, true, false) })
-	})
+	// Register URL & file open listeners BEFORE App.Run() so cold-launch
+	// swell:// Shortcuts and double-clicked audio/preset files are never missed.
+	mygo.App.OnOpenURL(app.enqueueOpenURL)
+	mygo.App.OnOpenFile(app.enqueueOpenFile)
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{

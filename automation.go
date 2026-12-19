@@ -29,11 +29,6 @@ func initAutomation(app *playerApp) {
 	if err := mygo.App.RegisterURLScheme("swell"); err != nil {
 		log.Printf("swell: register url scheme failed: %v", err)
 	}
-	mygo.App.OnOpenURL(func(raw string) {
-		post(func() {
-			app.handleDeepLink(raw)
-		})
-	})
 
 	mygo.Power.OnSuspend(func() {
 		post(func() {
